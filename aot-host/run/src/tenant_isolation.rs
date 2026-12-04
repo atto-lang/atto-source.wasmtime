@@ -55,6 +55,22 @@ struct Tenant {
     // Not guest-reachable. Scheduler-issued actor capability required before use.
     durable: DurableLockQueues,
     completions: CompletionLedger,
+    #[cfg(unix)]
+    pending_read: Option<PendingRead>,
+}
+
+#[cfg(unix)]
+struct PendingRead {
+    receipt: ExternalCompletion,
+    worker: std::thread::JoinHandle<std::io::Result<[u8; 4]>>,
+}
+
+impl Tenant {
+    fn ownership_drained(&self) -> bool {
+        #[cfg(unix)]
+        if self.pending_read.is_some() { return false; }
+        self.durable.drained() && self.completions.is_empty()
+    }
 }
 
 pub struct TenantRegistry {
@@ -77,7 +93,7 @@ impl Drop for TenantRegistry {
     fn drop(&mut self) {
         self.begin_registry_shutdown();
         if self.tenants.values().any(|tenant|
-            !tenant.durable.drained() || !tenant.completions.is_empty())
+            !tenant.ownership_drained())
         {
             // No logging, user callback, allocation or blocking I/O in this
             // fatal path: stderr itself could be locked or backpressured.
@@ -203,6 +219,8 @@ impl TenantRegistry {
             remaining_fuel,
             durable,
             completions,
+            #[cfg(unix)]
+            pending_read: None,
         });
         self.next_generation = next;
         Ok(handle)
@@ -266,7 +284,7 @@ impl TenantRegistry {
         if outcome.is_err() {
             tenant.durable.quiesce();
             tenant.phase = Phase::Quiescing;
-            if tenant.durable.drained() && tenant.completions.is_empty() {
+            if tenant.ownership_drained() {
                 self.tenants.remove(&handle.id);
             }
         }
@@ -392,6 +410,62 @@ impl TenantRegistry {
         Ok(tenant.completions.complete(receipt)?)
     }
 
+    /// Experimental host-only socket broker: one outstanding read per tenant.
+    /// Worker owns the socket and fixed buffer, never guest memory or a Store.
+    /// The receipt and JoinHandle remain private to the registry. The caller
+    /// cannot settle this owner or detach the worker through this API.
+    #[cfg(unix)]
+    pub(crate) fn start_socket_read(&mut self, handle: &TenantHandle, operation: u64,
+        socket: std::os::unix::net::UnixStream) -> Result<(), Failure>
+    {
+        use std::io::Read;
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running || tenant.pending_read.is_some() {
+            return Err("socket read admission closed or busy".into());
+        }
+        socket.set_nonblocking(false)?;
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        let receipt = tenant.completions.register(operation)?;
+        match std::thread::Builder::new().spawn(move || {
+            let mut socket = socket;
+            let mut bytes = [0u8; 4];
+            socket.read_exact(&mut bytes)?;
+            Ok(bytes)
+        }) {
+            Ok(worker) => {
+                tenant.pending_read = Some(PendingRead { receipt, worker });
+                Ok(())
+            }
+            Err(error) => {
+                // Builder::spawn returned no JoinHandle and started no worker.
+                // Its owned closure has been dropped; rollback is safe.
+                tenant.completions.complete(&receipt)?;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// None means no completed read to deliver yet, never a physical ack.
+    /// A joined error (including EOF) is a terminal result, not a live owner.
+    /// Is-finished avoids waiting for ongoing I/O; join may still briefly wait
+    /// for OS thread teardown. This is not a hard-real-time scheduler path.
+    #[cfg(unix)]
+    pub(crate) fn poll_socket_read(&mut self, handle: &TenantHandle)
+        -> Result<Option<std::io::Result<[u8; 4]>>, Failure>
+    {
+        let tenant = self.checked_mut(handle)?;
+        if !tenant.pending_read.as_ref().is_some_and(|p| p.worker.is_finished()) {
+            return Ok(None);
+        }
+        let PendingRead { receipt, worker } = tenant.pending_read.take().expect("checked pending read");
+        let outcome = worker.join().unwrap_or_else(|_| Err(std::io::Error::other("socket worker panicked")));
+        // Only after join returns can the ledger release physical ownership.
+        // An unexpected ledger mismatch retains remaining debt, never invents
+        // a successful receipt or permits a live worker to escape.
+        tenant.completions.complete(&receipt)?;
+        Ok(Some(outcome))
+    }
+
     /// Permanently close registry-wide admission and all existing tenants.
     /// Idempotent; does not erase accepted work or release external owners.
     /// Broker must retain this registry and complete all obligations before drop.
@@ -411,7 +485,7 @@ impl TenantRegistry {
     pub(crate) fn poll_registry_shutdown(&mut self) -> usize {
         self.begin_registry_shutdown();
         self.tenants.retain(|_, tenant|
-            !tenant.durable.drained() || !tenant.completions.is_empty());
+            !tenant.ownership_drained());
         self.tenants.len()
     }
 
@@ -434,7 +508,7 @@ impl TenantRegistry {
         if tenant.phase != Phase::Quiescing {
             return Err("tenant must quiesce before destruction".into());
         }
-        if !tenant.durable.drained() || !tenant.completions.is_empty() {
+        if !tenant.ownership_drained() {
             return Err("tenant has unretired queue work or external completion owners".into());
         }
         // This registry is synchronously borrowed via &mut self: destruction
@@ -776,6 +850,53 @@ impl TenantRegistry {
             Ok(())
         })?;
         eprintln!("TENANT_PHYSICAL_COMPLETION_PASS socket_read=1 joined=1");
+        Ok(())
+    }
+
+    // Actual bounded broker exercises success, EOF, duplicate admission and
+    // permanent shutdown. EOF is a real terminal failure, not cancellation.
+    #[cfg(all(unix, oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_socket_broker(&mut self, fuel: u64) -> Result<(), Failure> {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+        let a = self.admit("broker-success")?;
+        let b = self.admit("broker-eof")?;
+        assert_eq!(self.invoke(&a, fuel)?, 1);
+        assert_eq!(self.invoke(&b, fuel)?, 1);
+        let (ra, mut wa) = UnixStream::pair()?;
+        let (rb, wb) = UnixStream::pair()?;
+        self.start_socket_read(&a, 1, ra)?;
+        self.start_socket_read(&b, 1, rb)?;
+        let (duplicate, _peer) = UnixStream::pair()?;
+        assert!(self.start_socket_read(&a, 2, duplicate).is_err());
+        assert!(self.poll_socket_read(&a)?.is_none());
+        assert!(self.poll_socket_read(&b)?.is_none());
+        assert_eq!(self.poll_registry_shutdown(), 2);
+        assert!(self.destroy(&a).is_err());
+        assert!(self.destroy(&b).is_err());
+        let (late, _peer) = UnixStream::pair()?;
+        assert!(self.start_socket_read(&a, 3, late).is_err());
+        wa.write_all(b"atto")?;
+        drop(wb);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut finished = 0;
+        for (handle, success) in [(&a, true), (&b, false)] {
+            let result = loop {
+                if let Some(result) = self.poll_socket_read(handle)? { break result; }
+                if Instant::now() >= deadline { return Err("socket broker did not terminate".into()); }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            if success { assert_eq!(result?, *b"atto"); }
+            else { assert_eq!(result.expect_err("EOF must fail").kind(), std::io::ErrorKind::UnexpectedEof); }
+            assert!(self.poll_socket_read(handle)?.is_none());
+            finished += 1;
+        }
+        assert_eq!(finished, 2);
+        assert_eq!(self.poll_registry_shutdown(), 0);
+        assert!(self.registry_drained());
+        assert!(self.poll_socket_read(&a).is_err());
+        eprintln!("TENANT_SOCKET_BROKER_PASS success=1 eof=1 joined=2");
         Ok(())
     }
 

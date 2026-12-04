@@ -250,6 +250,32 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_issuer_exhaustion_is_absorbing() {
+        // Local counter, never reset the process-wide identity namespace.
+        // Align with the native LLVM/Forge two-final-identities boundary test.
+        let counter = AtomicU64::new(u64::MAX - 2);
+        let ready = std::sync::Barrier::new(8);
+        let results = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8).map(|_| {
+                let (c, b) = (&counter, &ready);
+                scope.spawn(move || {
+                    b.wait();
+                    allocate_issuer(c)
+                })
+            }).collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect::<Vec<_>>()
+        });
+        let mut successes: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok().copied()).collect();
+        successes.sort_unstable();
+        assert_eq!(successes, vec![u64::MAX - 2, u64::MAX - 1]);
+        assert_eq!(results.iter().filter(|r| **r == Err("queue issuer exhausted")).count(), 6);
+        for _ in 0..64 {
+            assert_eq!(allocate_issuer(&counter), Err("queue issuer exhausted"));
+            assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+        }
+    }
+
+    #[test]
     fn sequence_exhaustion_and_reused_operation_are_fail_closed() {
         let mut q = DurableLockQueues::new(5, Limits::default()).unwrap();
         let (old, _) = q.enqueue(actor(1), 1, 1, 1).unwrap();
