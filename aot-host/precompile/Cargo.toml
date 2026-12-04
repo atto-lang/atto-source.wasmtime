@@ -1,0 +1,11 @@
+[package]
+name="oreslang-aot-build"
+version="0.1.0"
+edition="2021"
+publish=false
+[dependencies]
+wasmtime={version="=49.0.5",default-features=false,features=["std","runtime","cranelift"]}
+sha2="=0.10.9"
+wasmparser="=0.258.3"
+libc="=0.2.186"
+tempfile="=3.23.0"

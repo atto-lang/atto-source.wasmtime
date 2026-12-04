@@ -1,0 +1,167 @@
+{
+  "source_repository": "atto-lang/atto-source.wasm",
+  "source_commit": "fb77767fea8f84911b6cd051d7131010d86d9782",
+  "source_tree": "fb77767fea8f84911b6cd051d7131010d86d9782",
+  "scope": "Exact copied blobs and modes; not a native execution receipt.",
+  "files": [
+    {
+      "path": "aot-host/README.md",
+      "mode": "100644",
+      "sha": "8146769900262d7fdd96d061f03a00ba389d4437"
+    },
+    {
+      "path": "aot-host/io.rs",
+      "mode": "100644",
+      "sha": "2d50da4348c0993b46adc7ed10b0e601ecd3faa2"
+    },
+    {
+      "path": "aot-host/precompile/Cargo.lock",
+      "mode": "100644",
+      "sha": "e4c3d4d57c5a9019374af538f38340932c695ed0"
+    },
+    {
+      "path": "aot-host/precompile/Cargo.toml",
+      "mode": "100644",
+      "sha": "69553d9cc2f3dc3dab237c4dee8f9051ea057987"
+    },
+    {
+      "path": "aot-host/precompile/src/bin/oreslang-aot-fixtures.rs",
+      "mode": "100644",
+      "sha": "4f9be5bfbb7a1597d2b53240a17e4d58724e9fa1"
+    },
+    {
+      "path": "aot-host/precompile/src/main.rs",
+      "mode": "100644",
+      "sha": "f702721849aa7ce59b8af188425422fd9b28b33b"
+    },
+    {
+      "path": "aot-host/precompile/src/publish.rs",
+      "mode": "100644",
+      "sha": "da6f62bf44a4d01b3ec212164d3c5edfe32e5d72"
+    },
+    {
+      "path": "aot-host/precompile/src/wasm_admission.rs",
+      "mode": "100644",
+      "sha": "d93b5dc15fb368926c8db626eaa7004de480d299"
+    },
+    {
+      "path": "aot-host/profile.rs",
+      "mode": "100644",
+      "sha": "b0419c86762e17ab619f2b26091c47011c30728b"
+    },
+    {
+      "path": "aot-host/run/Cargo.lock",
+      "mode": "100644",
+      "sha": "a13ad14bacb49b551d18d2ae696580a7625f780f"
+    },
+    {
+      "path": "aot-host/run/Cargo.toml",
+      "mode": "100644",
+      "sha": "9eeba769a84e20270b62058e905910bb8bcd14ce"
+    },
+    {
+      "path": "aot-host/run/build.rs",
+      "mode": "100644",
+      "sha": "c42898a5a161e9c81a5c5f3dfd0b1dd310b6dfdf"
+    },
+    {
+      "path": "aot-host/run/src/amortized_cooperation.rs",
+      "mode": "100644",
+      "sha": "d4ea1e0b41c8af893a0d873cb82fe9b4ce8ce703"
+    },
+    {
+      "path": "aot-host/run/src/durable_lock_queues.rs",
+      "mode": "100644",
+      "sha": "68856eb05fcfa1469f32b074d3b59593139fe7c8"
+    },
+    {
+      "path": "aot-host/run/src/inverted_columns.rs",
+      "mode": "100644",
+      "sha": "ec504c2ef89f79ed6eed111ca029035a0b2c1736"
+    },
+    {
+      "path": "aot-host/run/src/main.rs",
+      "mode": "100644",
+      "sha": "05ec850703aea08270e0d849b464e7cb97624d8c"
+    },
+    {
+      "path": "aot-host/run/src/tenant_fuel.rs",
+      "mode": "100644",
+      "sha": "0ec0101f47c1fb8c202b9588f77608776ffe9fd0"
+    },
+    {
+      "path": "aot-host/run/src/tenant_isolation.rs",
+      "mode": "100644",
+      "sha": "cc16f8aa1881e863fa54f37cc7d3544b3dffe1c4"
+    },
+    {
+      "path": "aot-host/tests/smoke.sh",
+      "mode": "100755",
+      "sha": "4efb8048182c412d8e571d13b01fe13fa1d4dd09"
+    },
+    {
+      "path": "docs/NATIVE_WASMTIME_AOT_PROTOTYPE.md",
+      "mode": "100644",
+      "sha": "be3697034e8daf5af4672f7e362349a19d2e5b45"
+    },
+    {
+      "path": "docs/TENANT_VM_NAMING_V1.md",
+      "mode": "100644",
+      "sha": "b7cfd80ea539d5865a83b0ecdb92ebb3ba06b968"
+    },
+    {
+      "path": "docs/WASMTIME_TENANT_STORES_V0.md",
+      "mode": "100644",
+      "sha": "be3757f26affac37bdc61f447b5bc37c4fdbf815"
+    },
+    {
+      "path": "rust-toolchain.toml",
+      "mode": "100644",
+      "sha": "50c64cbfb09c161f4067a29e8af4851e162405cb"
+    },
+    {
+      "path": "scripts/upgrade-wasmtime-49-0-5-locks.sh",
+      "mode": "100755",
+      "sha": "1a7d89bee94570e905c5e7a3e952c226c414969d"
+    },
+    {
+      "path": "spikes/tenant-vm-wasmtime/Cargo.lock",
+      "mode": "100644",
+      "sha": "1c0e3e5f0bab8c7e270cb7974b718f9b42ef2c8d"
+    },
+    {
+      "path": "spikes/tenant-vm-wasmtime/Cargo.toml",
+      "mode": "100644",
+      "sha": "de9515c8eda2b5d1030a2f422d3f7fef93249edd"
+    },
+    {
+      "path": "spikes/tenant-vm-wasmtime/README.md",
+      "mode": "100644",
+      "sha": "f2dc344821586c9c28d1802e4ad348642b5168ae"
+    },
+    {
+      "path": "spikes/tenant-vm-wasmtime/src/main.rs",
+      "mode": "100644",
+      "sha": "441a561fdf1835aac69904358edd0f2aca656093"
+    },
+    {
+      "path": "tests/wasmtime-aot-version-lock.test.mjs",
+      "mode": "100644",
+      "sha": "a15fdcab36efc3d44b092b9ba656e7c85e0952a9"
+    },
+    {
+      "path": "tests/wasmtime-lock-upgrade.test.mjs",
+      "mode": "100644",
+      "sha": "bf6a19a3311dcc76f2f4cf012357ffa2916e7234"
+    },
+    {
+      "path": "tests/wasmtime-tenant-contract.test.mjs",
+      "mode": "100644",
+      "sha": "da8dc64bb55cf9de424b607d31299439bb57acf2"
+    }
+  ],
+  "adapted": [
+    ".github/workflows/aot-host.yml",
+    "tests/aot-architecture.test.mjs"
+  ]
+}
