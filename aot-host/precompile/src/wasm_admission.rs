@@ -143,6 +143,15 @@ pub fn validate_memoryless_scalar_module(wasm:&[u8])->Result<(),Box<dyn Error>>{
    }
    Payload::CodeSectionEntry(body)=>{
     if body.range().len()>MAX_BODY_BYTES{return Err("memoryless body byte budget exceeded".into());}
+    // Local declaration groups encode potentially large counts in a few bytes.
+    // Bound the expanded count, not merely the number of encoded groups.
+    const MAX_LOCALS:u32=4096;
+    let mut total=0u32;
+    for local in body.get_locals_reader()?{
+     let (count,_)=local?;
+     if count>MAX_LOCALS-total{return Err("memoryless expanded locals budget exceeded".into());}
+     total+=count;
+    }
    }
    Payload::CustomSection(_) | Payload::End(_)=>{},
    _=>return Err("section forbidden in memoryless scalar profile".into()),
