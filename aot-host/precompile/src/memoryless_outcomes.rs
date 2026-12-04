@@ -4,7 +4,7 @@ use std::{fs,path::PathBuf};
 use wasmtime::{Instance,Module,Store,StoreLimitsBuilder,Trap,Val};
 
 #[derive(Debug,PartialEq,Eq)]
-enum Outcome { Result(i64), Overflow, Invalid }
+enum Outcome { Result(i64), Overflow, FuelExhausted, Invalid }
 
 fn observe(module:&Module,engine:&wasmtime::Engine,fuel:u64)->Outcome{
     let limits=StoreLimitsBuilder::new().memories(0).tables(0).instances(1).memory_size(0).build();
@@ -21,6 +21,7 @@ fn observe(module:&Module,engine:&wasmtime::Engine,fuel:u64)->Outcome{
     match (result,code){
         (Ok(value),Val::I32(0))=>Outcome::Result(value),
         (Err(error),Val::I32(1)) if matches!(error.downcast_ref::<Trap>(),Some(Trap::UnreachableCodeReached))=>Outcome::Overflow,
+        (Err(error),_) if matches!(error.downcast_ref::<Trap>(),Some(Trap::OutOfFuel))=>Outcome::FuelExhausted,
         _=>Outcome::Invalid,
     }
 }
@@ -41,7 +42,7 @@ fn native_memoryless_outcomes(){
         // A fresh Store must not inherit panic state or spent fuel.
         assert_eq!(observe(&module,&engine,100_000),expected,"fresh {name}");
         // Exhaustion is distinct from a language overflow receipt.
-        assert_eq!(observe(&module,&engine,0),Outcome::Invalid,"zero fuel {name}");
+        assert_eq!(observe(&module,&engine,0),Outcome::FuelExhausted,"zero fuel {name}");
     }
     println!("MEMORYLESS_NATIVE_FIXTURES=15");
 }
