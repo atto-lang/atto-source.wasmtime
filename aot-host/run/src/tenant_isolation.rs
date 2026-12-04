@@ -193,6 +193,15 @@ impl TenantRegistry {
     }
 
     pub fn invoke(&mut self, handle: &TenantHandle, fuel: u64) -> Result<i64, Failure> {
+        self.invoke_with_checkpoint(handle, fuel, |_| Ok(()))
+    }
+
+    // Private synchronous checkpoint hook. The ordinary path is a no-op;
+    // only the gated development smoke below supplies injected failures.
+    fn invoke_with_checkpoint(
+        &mut self, handle: &TenantHandle, fuel: u64,
+        mut checkpoint: impl FnMut(u8) -> Result<(), Failure>,
+    ) -> Result<i64, Failure> {
         // Validate before looking up a tenant; invalid host requests never
         // consume another tenant's quota.
         if !(1..=MAX_FUEL).contains(&fuel) {
@@ -207,12 +216,18 @@ impl TenantRegistry {
         // '?' directly on set_fuel or get_typed_func outside the closure:
         // doing so skips the Store retirement below.
         let outcome = (|| -> Result<i64, Failure> {
+            checkpoint(0)?;
             let granted = admitted_call_fuel(tenant.remaining_fuel, fuel)?;
+            checkpoint(1)?;
             tenant.store.set_fuel(granted)?;
+            checkpoint(2)?;
             let main = tenant.instance
                 .get_typed_func::<(), i64>(&mut tenant.store, "main")?;
+            checkpoint(3)?;
             let output = main.call(&mut tenant.store, ())?;
+            checkpoint(4)?;
             let unused = tenant.store.get_fuel()?;
+            checkpoint(5)?;
             debit_used_fuel(&mut tenant.remaining_fuel, granted, unused)?;
             Ok(output)
         })();
@@ -225,6 +240,78 @@ impl TenantRegistry {
             self.tenants.remove(&handle.id);
         }
         outcome
+    }
+
+    // Exercise the actual registry retirement path using an already admitted
+    // counter AOT fixture. No hook is exposed to guests or ordinary callers.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub fn invocation_fault_smoke(&mut self, fuel: u64) -> Result<(), Failure> {
+        let peer = self.admit("fault-peer")?;
+        if self.invoke(&peer, fuel)? != 1 {
+            return Err("fault smoke requires counter guest".into());
+        }
+        for stage in 0_u8..6 {
+            let old = self.admit("fault-target")?;
+            let before = self.checked_mut(&peer)?.remaining_fuel;
+            let mut visited = Vec::new();
+            let result = self.invoke_with_checkpoint(&old, fuel, |at| {
+                visited.push(at);
+                if at == stage { Err("injected invocation checkpoint".into()) }
+                else { Ok(()) }
+            });
+            match result {
+                Err(e) if e.to_string() == "injected invocation checkpoint" => (),
+                _ => return Err("wrong fault result".into()),
+            }
+            if visited != (0..=stage).collect::<Vec<_>>() ||
+                self.active_tenants() != 1 ||
+                self.checked_mut(&peer)?.remaining_fuel != before ||
+                self.invoke(&old, fuel).is_ok() {
+                return Err("fault retirement, ordering or peer isolation failed".into());
+            }
+            let fresh = self.admit("fault-target")?;
+            if fresh.generation == old.generation ||
+                self.invoke(&old, fuel).is_ok() ||
+                self.invoke(&fresh, fuel)? != 1 ||
+                self.invoke(&peer, fuel)? != i64::from(stage) + 2 {
+                return Err("fault smoke stale identity or counter isolation failed".into());
+            }
+            self.begin_shutdown(&fresh)?;
+            self.destroy(&fresh)?;
+        }
+        // Corrupt logical balances directly, then exercise the real public
+        // invoke path rather than satisfying an injected error predicate.
+        for balance in [0, MAX_FUEL + 1, u64::MAX] {
+            let old = self.admit("fault-target")?;
+            self.checked_mut(&old)?.remaining_fuel = balance;
+            let expected = if balance == 0 { "tenant fuel exhausted" }
+                           else { "invalid tenant lifetime fuel balance" };
+            let before = self.checked_mut(&peer)?.remaining_fuel;
+            match self.invoke(&old, fuel) {
+                Err(e) if e.to_string() == expected => (),
+                _ => return Err("wrong corrupt-balance result".into()),
+            }
+            if self.active_tenants() != 1 ||
+                self.checked_mut(&peer)?.remaining_fuel != before ||
+                self.invoke(&old, fuel).is_ok() {
+                return Err("corrupt balance retirement failed".into());
+            }
+        }
+        let before = self.checked_mut(&peer)?.remaining_fuel;
+        for invalid in [0, MAX_FUEL + 1, u64::MAX] {
+            if self.invoke(&peer, invalid).is_ok() ||
+                self.checked_mut(&peer)?.remaining_fuel != before ||
+                self.active_tenants() != 1 {
+                return Err("invalid request changed live tenant".into());
+            }
+        }
+        if self.invoke(&peer, fuel)? != 8 {
+            return Err("peer counter corrupted".into());
+        }
+        self.begin_shutdown(&peer)?;
+        self.destroy(&peer)?;
+        if self.active_tenants() != 0 { return Err("fault smoke leaked stores".into()); }
+        Ok(())
     }
 
     pub fn begin_shutdown(&mut self, handle: &TenantHandle) -> Result<(), Failure> {

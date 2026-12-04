@@ -260,6 +260,13 @@ if [[ "$tenant_result" != "wasmtime_tenant_store_isolation=ok" ]]; then
 fi
 # Unlike an individual Wasmtime out-of-fuel call, this compiled-guest test
 # makes repeated successful calls and proves the logical budget is conserved.
+fault_result="$("$runner" --tenant-invocation-fault-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
+test "$fault_result" = "wasmtime_tenant_invocation_faults=ok stages=6 corrupt_balances=3 invalid_requests=3"
+echo "$fault_result"
+if "$release_runner" --tenant-invocation-fault-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin" > "$tmp/fault-release.stdout" 2> "$tmp/fault-release.stderr"; then
+  echo "release runner executed fault smoke" >&2; exit 1
+fi
+grep -q 'AOT execution is disabled unless' "$tmp/fault-release.stderr"
 conserve_result="$("$runner" --tenant-fuel-conservation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
 if [[ "$conserve_result" != "wasmtime_tenant_fuel_conservation=ok" ]]; then
   echo "Wasmtime tenant lifetime fuel conservation failed: $conserve_result" >&2
