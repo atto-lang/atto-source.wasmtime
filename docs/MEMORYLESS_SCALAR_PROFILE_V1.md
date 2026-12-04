@@ -29,3 +29,25 @@ Wasmtime execution evidence. Real native precompiler execution requires
 the existing locked Rust/Wasmtime toolchain. Strict AOT runner support,
 authenticated deployment approval, OS isolation, actual Atto-produced
 guest parity and full zero-GC qualification remain outstanding.
+
+## Bounded check-only compilation
+
+Before native code generation, this experimental profile caps the complete Wasm
+snapshot at 1 MiB, declared functions/code bodies at 256, type groups at 256,
+encoded body extent at 64 KiB, and expanded non-parameter locals per body at
+4,096. These conservative staging budgets are not general Atto ABI limits or
+a guarantee of native compilation time/RSS. The local-count guard checks
+`count <= 4096 - total` before addition; the full-width QF_BV model
+[`formal/memoryless-local-budget.smt2`](../formal/memoryless-local-budget.smt2)
+checks four abstract obligations and two sensitivity controls. No native
+compiler refinement or OS containment claim follows.
+
+The independent fixture generator
+[`tests/memoryless-static-wrapper.test.mjs`](../tests/memoryless-static-wrapper.test.mjs)
+constructs 15 valid core Wasm modules: one repeated static-wrapper example,
+four incompatible ABI shapes, and ten exact/one-over budget cases. Node
+22.16.0 executed the positive wrapper example (69) in two independent
+instances and checked panic-global independence. CI requires native check-only
+acceptance/rejection with no published output, but native execution has not
+yet been established. These are hand-authored portable binaries, not
+Atto-source-compiled artifacts. Production execution remains disabled.
