@@ -9,6 +9,7 @@ on:
       - 'formal/tenant-invocation.smt2'
       - 'formal/tenant-initial-fuel.smt2'
       - 'formal/tenant-fuel-composition.smt2'
+      - 'formal/source-parity-receipt.smt2'
       - 'formal/check-tenant-invocation-mutants.sh'
       - 'formal/memoryless-profile.smt2'
       - 'formal/memoryless-local-budget.smt2'
@@ -85,6 +86,13 @@ jobs:
           actual="$(z3 -smt2 formal/affine-scalar-parity.smt2)"
           printf '%s\n' "$actual"
           expected="$(printf '%s\n' unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+      - name: Check cross-runtime artifact identity reference model
+        run: |
+          set -euo pipefail
+          actual="$(z3 -smt2 formal/source-parity-receipt.smt2)"
+          printf '%s\n' "$actual"
+          expected="$(printf '%s\n' unsat unsat unsat sat sat sat)"
           test "$actual" = "$expected"
       - name: Require actual model mutations to violate safety obligations
         run: bash formal/check-tenant-invocation-mutants.sh
