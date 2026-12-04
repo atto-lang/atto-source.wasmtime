@@ -56,20 +56,21 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node --test tests/memoryless-profile.test.mjs
+          node --test tests/memoryless-profile.test.mjs tests/memoryless-static-wrapper.test.mjs
           cargo build --locked --manifest-path aot-host/precompile/Cargo.toml --bin oreslang-aot-build
           builder="$PWD/aot-host/precompile/target/debug/oreslang-aot-build"
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
           node tests/memoryless-profile.test.mjs --emit "$tmp"
+          node tests/memoryless-static-wrapper.test.mjs --emit "$tmp"
           cd "$tmp"
-          for name in scalar overflow; do
+          for name in scalar overflow wrapper_reuse; do
             pin="$(sha256sum "$name.wasm" | cut -d ' ' -f 1)"
             output="$("$builder" --check-memoryless-i64-v1 "$name.wasm" "$pin")"
             grep -Fx 'memoryless_scalar_profile_checked=true' <<< "$output"
             grep -Fx "wasm_sha256=$pin" <<< "$output"
           done
-          for name in memory table missing_panic extra_export immutable_panic nonzero_panic wrong_panic_type extra_global wrong_main_type; do
+          for name in memory table missing_panic extra_export immutable_panic nonzero_panic wrong_panic_type extra_global wrong_main_type wrapper_import wrapper_start wrapper_extra_global wrapper_wrong_signature; do
             pin="$(sha256sum "$name.wasm" | cut -d ' ' -f 1)"
             if "$builder" --check-memoryless-i64-v1 "$name.wasm" "$pin"; then
               echo "memoryless profile accepted $name" >&2
