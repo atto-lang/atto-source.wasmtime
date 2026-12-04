@@ -7,6 +7,7 @@ on:
       - 'formal/tenant-fuel.smt2'
       - 'formal/tenant-lifecycle.smt2'
       - 'formal/tenant-durable-retirement.smt2'
+      - 'formal/durable-queue-reference.mjs'
       - 'aot-host/run/src/durable_lock_queues.rs'
       - 'formal/check-tenant-lifecycle-mutants.py'
       - 'formal/affine-scalar-parity.smt2'
@@ -114,6 +115,12 @@ jobs:
           printf '%s\n' "$actual"
           expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
           test "$actual" = "$expected"
+      - name: Set up Node for finite reference exploration
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Explore durable FIFO and actor non-reentrancy with mutation controls
+        run: node formal/durable-queue-reference.mjs
       - name: Require actual model mutations to violate safety obligations
         run: bash formal/check-tenant-invocation-mutants.sh
       - name: Execute production arithmetic tests independently of Wasmtime engine

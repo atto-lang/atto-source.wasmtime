@@ -61,6 +61,7 @@ impl DurableLockQueues {
         if self.operations.contains(&operation_id) { return Err("duplicate pending operation"); }
         let existing = self.lanes.get(&lock_id);
         if self.entries >= self.limits.max_entries ||
+           self.bytes > self.limits.max_bytes ||
            bytes > self.limits.max_bytes - self.bytes ||
            (existing.is_none() && self.lanes.len() >= self.limits.max_locks) ||
            existing.is_some_and(|lane| lane.len() >= self.limits.max_per_lock) {
@@ -163,6 +164,31 @@ mod tests {
         assert_eq!(a.claim(t2),Ok(true));
         assert_eq!(a.finish(t2),Ok(None));
         assert!(a.claim(t1).is_err());
+    }
+    #[test]
+    fn sequence_exhaustion_and_reused_operation_are_fail_closed() {
+        let mut q = DurableLockQueues::new(5, Limits::default()).unwrap();
+        let (old, _) = q.enqueue(actor(1), 1, 1, 1).unwrap();
+        q.cancel_head(old).unwrap();
+        let (fresh, _) = q.enqueue(actor(1), 1, 1, 1).unwrap();
+        assert_ne!(old, fresh);
+        let before = q.snapshot();
+        assert!(q.claim(old).is_err());
+        assert!(q.finish(old).is_err());
+        assert!(q.cancel_head(old).is_err());
+        assert_eq!(q.snapshot(), before);
+        q.cancel_head(fresh).unwrap();
+        q.next_seq = u64::MAX - 1;
+        let (last, _) = q.enqueue(actor(1), 1, 2, 1).unwrap();
+        assert_eq!(last.sequence, u64::MAX - 1);
+        let before = q.snapshot();
+        assert!(q.enqueue(actor(1), 2, 3, 1).is_err());
+        assert_eq!(q.snapshot(), before);
+        q.cancel_head(last).unwrap();
+        q.bytes = usize::MAX;
+        let before = q.snapshot();
+        assert!(q.enqueue(actor(1), 1, 4, 1).is_err());
+        assert_eq!(q.snapshot(), before);
     }
     #[test]
     fn drained_requires_all_ledgers_empty_and_admission_closed() {
