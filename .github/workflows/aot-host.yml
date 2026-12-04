@@ -64,13 +64,13 @@ jobs:
           node tests/memoryless-profile.test.mjs --emit "$tmp"
           node tests/memoryless-static-wrapper.test.mjs --emit "$tmp"
           cd "$tmp"
-          for name in scalar overflow wrapper_reuse; do
+          for name in scalar overflow wrapper_reuse budget_functions_ok budget_types_ok budget_body_ok budget_module_ok budget_locals_ok; do
             pin="$(sha256sum "$name.wasm" | cut -d ' ' -f 1)"
             output="$("$builder" --check-memoryless-i64-v1 "$name.wasm" "$pin")"
             grep -Fx 'memoryless_scalar_profile_checked=true' <<< "$output"
             grep -Fx "wasm_sha256=$pin" <<< "$output"
           done
-          for name in memory table missing_panic extra_export immutable_panic nonzero_panic wrong_panic_type extra_global wrong_main_type wrapper_import wrapper_start wrapper_extra_global wrapper_wrong_signature; do
+          for name in memory table missing_panic extra_export immutable_panic nonzero_panic wrong_panic_type extra_global wrong_main_type wrapper_import wrapper_start wrapper_extra_global wrapper_wrong_signature budget_functions_over budget_types_over budget_body_over budget_module_over budget_locals_over; do
             pin="$(sha256sum "$name.wasm" | cut -d ' ' -f 1)"
             if "$builder" --check-memoryless-i64-v1 "$name.wasm" "$pin"; then
               echo "memoryless profile accepted $name" >&2
