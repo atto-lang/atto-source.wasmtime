@@ -46,3 +46,23 @@ fn native_memoryless_outcomes(){
     }
     println!("MEMORYLESS_NATIVE_FIXTURES=15");
 }
+
+#[test]
+#[ignore = "explicit pinned Atto compiler fixture gate; requires generated artifacts"]
+fn native_atto_source_outcomes(){
+    let dir=PathBuf::from(std::env::var_os("ATTO_SOURCE_FIXTURES").expect("fixture directory required"));
+    let engine=super::profile::engine().expect("test engine");
+    for (name,expected) in [
+        ("scalar_direct",Outcome::Result(42)),
+        ("scalar_wrappers",Outcome::Result(69)),
+        ("scalar_signed",Outcome::Result(-42)),
+        ("scalar_overflow",Outcome::Overflow),
+    ]{
+        let bytes=fs::read(dir.join(format!("{name}.wasm"))).expect("compiler-produced fixture bytes");
+        super::wasm_admission::validate_memoryless_scalar_module(&bytes).expect("strict source artifact admission");
+        let module=Module::from_binary(&engine,&bytes).expect("compile source-generated fixture");
+        assert_eq!(observe(&module,&engine,100_000),expected,"{name}");
+        assert_eq!(observe(&module,&engine,100_000),expected,"fresh {name}");
+    }
+    println!("ATTO_SOURCE_NATIVE_WASMTIME=8");
+}
