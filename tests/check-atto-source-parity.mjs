@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {digest,publishReceipt} from './source-parity-receipt.mjs';
 import {existsSync, readFileSync, statSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 // The fixed expectations are independent of the producer and both runtimes.
 const cases = [['scalar_direct','42'],['scalar_wrappers','69'],['scalar_signed','-42'],['scalar_overflow','trap:1']];
-const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 function observeWasm(bytes) {
   assert(WebAssembly.validate(bytes));
   const mod = new WebAssembly.Module(bytes);
@@ -66,14 +65,20 @@ else {
   const [compilerPath,outPath,producer]=process.argv.slice(2);
   assert(compilerPath&&outPath&&/^[0-9a-f]{40}$/.test(producer||''));
   const compiler=resolve(compilerPath),dir=resolve(outPath);
+  const rows=[];
   for(const [name,expected] of cases){
     const source=join('tests','atto-source-fixtures',name+'.atto');
+    const sourceHash=digest(readFileSync(source));
     const wasm=compile(compiler,source,join(dir,name+'.wasm'),false,true);
     const esm=compile(compiler,source,join(dir,name+'.mjs'),true,true);
     assert.equal(observeWasm(wasm),expected,`Wasm ${name}`);
     assert.equal(await observeEsm(esm),expected,`ESM ${name}`);
-    console.log(JSON.stringify({producer,case:name,source_sha256:digest(readFileSync(source)),wasm_sha256:digest(wasm),esm_sha256:digest(esm),expected}));
+    assert.equal(digest(readFileSync(source)),sourceHash,'source changed during compilation');
+    const row={case:name,source_sha256:sourceHash,wasm_sha256:digest(wasm),esm_sha256:digest(esm)};
+    rows.push(row);
+    console.log(JSON.stringify({producer,...row,expected}));
   }
   for(const js of [false,true])compile(compiler,'tests/atto-source-fixtures/scalar_reject.atto',join(dir,js?'reject.mjs':'reject.wasm'),js,false);
+  publishReceipt(dir,producer,rows);
   console.log('ATTO_SOURCE_NODE_WASM_ESM=8 NEGATIVE_COMPILER_REJECTIONS=2');
 }
