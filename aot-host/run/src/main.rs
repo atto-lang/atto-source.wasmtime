@@ -152,6 +152,8 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   return Ok(());
  }
  if fuel_smoke {
+  let poll_engine=engine.clone();
+  let poll_module=module.clone();
   // The third invocation is an intentionally nonterminating guest loop.
   // Fuel must interrupt that guest, retire only its Store, and invalidate
   // every handle for its old incarnation. This is a bounded-fuel check,
@@ -264,6 +266,9 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   registry.verify_dual_obligation_lifecycle(fuel)?;
   registry.verify_broker_retirement_races(fuel)?;
   registry.verify_registry_shutdown(fuel)?;
+  drop(registry);
+  let mut poll_registry=tenant_isolation::TenantRegistry::new(poll_engine,poll_module,2)?;
+  poll_registry.verify_shutdown_poll(fuel)?;
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }

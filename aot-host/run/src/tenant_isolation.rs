@@ -403,6 +403,17 @@ impl TenantRegistry {
         }
     }
 
+    /// Close admission, retire only debt-free tenants, and report how many
+    /// remain. This is a nonblocking, retryable shutdown step. The caller
+    /// retains ownership and must continue serving trusted completions.
+    /// No timeout or logical failure can substitute for physical completion.
+    pub(crate) fn poll_registry_shutdown(&mut self) -> usize {
+        self.begin_registry_shutdown();
+        self.tenants.retain(|_, tenant|
+            !tenant.durable.drained() || !tenant.completions.is_empty());
+        self.tenants.len()
+    }
+
     pub(crate) fn registry_drained(&self) -> bool {
         !self.accepting && self.tenants.is_empty()
     }
@@ -670,6 +681,45 @@ impl TenantRegistry {
         self.begin_registry_shutdown();
         assert!(self.registry_drained());
         eprintln!("TENANT_REGISTRY_SHUTDOWN_PASS closed_admission=1 dual_drain=1");
+        Ok(())
+    }
+
+    // Guest-backed recovery path: poll must preserve both kinds of debt,
+    // retire idle tenants independently, and never reopen admission.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_shutdown_poll(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        assert_eq!(self.active_tenants(), 0);
+        let a = self.admit("poll-owner")?;
+        let b = self.admit("poll-idle")?;
+        let receipt = self.register_external(&a, 1)?;
+        let actor = ActorKey::host_issued(1, 1)?;
+        let (head, _) = self.checked_mut(&a)?.durable.enqueue(actor, 1, 1, 1)?;
+        let (waiter, _) = self.checked_mut(&a)?.durable.enqueue(actor, 1, 2, 1)?;
+        assert!(self.checked_mut(&a)?.durable.claim(head)?);
+        assert_eq!(self.invoke(&a, fuel)?, 1);
+        assert_eq!(self.invoke(&b, fuel)?, 1);
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        assert!(self.checked_mut(&b).is_err());
+        assert!(!self.registry_drained());
+        assert!(self.admit("poll-idle").is_err());
+        assert!(self.register_external(&a, 2).is_err());
+        assert!(self.invoke(&a, fuel).is_err());
+        let before = self.checked_mut(&a)?.durable.snapshot();
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        assert_eq!(self.checked_mut(&a)?.durable.snapshot(), before);
+        self.checked_mut(&a)?.durable.cancel_waiter(waiter)?;
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        self.checked_mut(&a)?.durable.finish(head)?;
+        assert_eq!(self.poll_registry_shutdown(), 1);
+        self.complete_external(&a, &receipt)?;
+        assert_eq!(self.poll_registry_shutdown(), 0);
+        assert!(self.registry_drained());
+        assert_eq!(self.poll_registry_shutdown(), 0);
+        assert!(self.complete_external(&a, &receipt).is_err());
+        assert!(self.admit("poll-owner").is_err());
+        eprintln!("TENANT_REGISTRY_POLL_PASS idle_retired=1 debt_preserved=1");
         Ok(())
     }
 
