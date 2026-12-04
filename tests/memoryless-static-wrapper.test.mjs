@@ -27,8 +27,9 @@ function build({imported=false,start=false,extraGlobal=false,wrongSignature=fals
 }
 const fixtures={wrapper_reuse:build(),wrapper_import:build({imported:true}),wrapper_start:build({start:true}),wrapper_extra_global:build({extraGlobal:true}),wrapper_wrong_signature:build({wrongSignature:true})};
 // Valid modules on both sides of each check-only compilation budget.
-function budgetModule({functions=1,types=1,bodyBytes=4}={}){
-  const entry=body([...new Array(bodyBytes-4).fill(1),0x42,42]);
+function budgetModule({functions=1,types=1,bodyBytes=4,locals=0}={}){
+  const localBody=[1,...uleb(locals),i64,0x42,42,0x0b];
+  const entry=locals?[...uleb(localBody.length),...localBody]:body([...new Array(bodyBytes-4).fill(1),0x42,42]);
   return Uint8Array.from([...header,...section(1,vector(Array.from({length:types},()=>type([],[i64])))),...section(3,vector(Array.from({length:functions},()=>[0]))),...section(6,vector([[0x7f,1,0x41,0,0x0b]])),...section(7,vector([[...name('main'),0,0],[...name('panic_code'),3,0]])),...section(10,vector([entry,...Array.from({length:functions-1},()=>body([0x42,42]))]))]);
 }
 function padded(bytes,total){
@@ -41,6 +42,7 @@ Object.assign(fixtures,{
   budget_types_ok:budgetModule({types:256}),budget_types_over:budgetModule({types:257}),
   budget_body_ok:budgetModule({bodyBytes:65536}),budget_body_over:budgetModule({bodyBytes:65537}),
   budget_module_ok:padded(budgetModule(),1024*1024),budget_module_over:padded(budgetModule(),1024*1024+1),
+  budget_locals_ok:budgetModule({locals:4096}),budget_locals_over:budgetModule({locals:4097}),
 });
 if(process.argv[2]==='--emit'){
   const dir=process.argv[3];assert(dir);mkdirSync(dir,{recursive:true});
