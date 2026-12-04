@@ -4,6 +4,8 @@ Rust-based native Wasmtime runtime backend for AttoLang, targeting strict AOT ex
 
 **Experimental / development only.** Production execution is disabled. A caller-supplied SHA-256 is not authenticated deployment authorization. Wasmtime Stores are not an OS process sandbox. WASI, full actor parity and production deployment are targets, not implemented claims.
 
+AttoLang (formerly Oreslang / ores-lang) uses `atto` as the canonical developer CLI and `attoc` as the compiler CLI where implemented. This repository is an execution host, not a separate source compiler; use the verified compiler from [atto-source.rs](https://github.com/atto-lang/atto-source.rs). Preserve host-specific commands and historical compatibility identifiers until independently tested. Report compiler and runtime evidence separately, with exact source heads and explicit unsupported or not-executed states.
+
 ## WebAssembly architecture and repository relationships
 
 AttoLang uses **one shared Rust compiler for WebAssembly and multiple execution hosts**, not a separate compiler for each JavaScript engine.
