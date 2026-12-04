@@ -6,6 +6,7 @@ on:
     paths:
       - 'formal/tenant-fuel.smt2'
       - 'formal/tenant-invocation.smt2'
+      - 'formal/tenant-initial-fuel.smt2'
       - 'formal/check-tenant-invocation-mutants.sh'
       - 'aot-host/run/src/tenant_isolation.rs'
       - 'aot-host/run/src/tenant_fuel.rs'
@@ -47,6 +48,13 @@ jobs:
           actual="$(z3 -smt2 formal/tenant-invocation.smt2)"
           printf '%s\n' "$actual"
           expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat)"
+          test "$actual" = "$expected"
+      - name: Verify initial fuel and publication arithmetic
+        run: |
+          set -euo pipefail
+          actual="$(z3 -smt2 formal/tenant-initial-fuel.smt2)"
+          printf '%s\n' "$actual"
+          expected="$(printf '%s\n' unsat unsat unsat unsat sat sat sat)"
           test "$actual" = "$expected"
       - name: Require actual model mutations to violate safety obligations
         run: bash formal/check-tenant-invocation-mutants.sh
