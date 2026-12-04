@@ -52,6 +52,36 @@ jobs:
         run: rustc --version && cargo --version && rustup show active-toolchain
       - name: Build trusted AOT precompiler
         run: cargo test --locked --manifest-path aot-host/precompile/Cargo.toml
+      - name: Check memoryless scalar profile without publishing native artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/memoryless-profile.test.mjs
+          cargo build --locked --manifest-path aot-host/precompile/Cargo.toml --bin oreslang-aot-build
+          builder="$PWD/aot-host/precompile/target/debug/oreslang-aot-build"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          node tests/memoryless-profile.test.mjs --emit "$tmp"
+          cd "$tmp"
+          for name in scalar overflow; do
+            pin="$(sha256sum "$name.wasm" | cut -d ' ' -f 1)"
+            output="$("$builder" --check-memoryless-i64-v1 "$name.wasm" "$pin")"
+            grep -Fx 'memoryless_scalar_profile_checked=true' <<< "$output"
+            grep -Fx "wasm_sha256=$pin" <<< "$output"
+          done
+          for name in memory table missing_panic extra_export immutable_panic nonzero_panic wrong_panic_type extra_global wrong_main_type; do
+            pin="$(sha256sum "$name.wasm" | cut -d ' ' -f 1)"
+            if "$builder" --check-memoryless-i64-v1 "$name.wasm" "$pin"; then
+              echo "memoryless profile accepted $name" >&2
+              exit 1
+            fi
+          done
+          if "$builder" --check-memoryless-i64-v1 scalar.wasm "$(printf '0%.0s' {1..64})"; then
+            echo "memoryless profile accepted incorrect digest" >&2
+            exit 1
+          fi
+          # Check-only validation cannot publish any native executable artifact.
+          test -z "$(find . -maxdepth 1 -type f ! -name '*.wasm' -print -quit)"
       - name: Build compiler-free AOT runner
         run: cargo check --locked --manifest-path aot-host/run/Cargo.toml
       - name: Run native Wasmtime tenant-registry unit tests
