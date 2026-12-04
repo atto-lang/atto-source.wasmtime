@@ -1,0 +1,2 @@
+fnc scale(int x) -> int { return x * 2; }
+fnc main() -> int { return scale(9223372036854775807); }
