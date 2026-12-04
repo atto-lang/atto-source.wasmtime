@@ -89,6 +89,13 @@ fn validate_strict_features(wasm:&[u8])->Result<(),Box<dyn Error>>{
 /// No changes to the existing memory-bearing admission or runner.
 pub fn validate_memoryless_scalar_module(wasm:&[u8])->Result<(),Box<dyn Error>>{
  use wasmparser::{Operator,ValType};
+ // Bound offline check-only work before invoking native code generation.
+ // These are staging limits for this profile, not general guest ABI maxima.
+ const MAX_MODULE_BYTES:usize=1024*1024;
+ const MAX_FUNCTIONS:u32=256;
+ const MAX_TYPE_GROUPS:u32=256;
+ const MAX_BODY_BYTES:usize=64*1024;
+ if wasm.len()>MAX_MODULE_BYTES{return Err("memoryless module byte budget exceeded".into());}
  let mut globals=false;
  let mut exports=false;
  for payload in Parser::new(0).parse_all(wasm){
@@ -125,8 +132,18 @@ pub fn validate_memoryless_scalar_module(wasm:&[u8])->Result<(),Box<dyn Error>>{
     }
     if !main || !panic{return Err("missing memoryless export".into());}
    }
-   Payload::TypeSection(_) | Payload::FunctionSection(_) |
-   Payload::CodeSectionStart{..} | Payload::CodeSectionEntry(_) |
+   Payload::TypeSection(reader)=>{
+    if reader.count()>MAX_TYPE_GROUPS{return Err("memoryless type group budget exceeded".into());}
+   }
+   Payload::FunctionSection(reader)=>{
+    if reader.count()>MAX_FUNCTIONS{return Err("memoryless function budget exceeded".into());}
+   }
+   Payload::CodeSectionStart{count,..}=>{
+    if count>MAX_FUNCTIONS{return Err("memoryless code body count exceeded".into());}
+   }
+   Payload::CodeSectionEntry(body)=>{
+    if body.range().len()>MAX_BODY_BYTES{return Err("memoryless body byte budget exceeded".into());}
+   }
    Payload::CustomSection(_) | Payload::End(_)=>{},
    _=>return Err("section forbidden in memoryless scalar profile".into()),
   }
