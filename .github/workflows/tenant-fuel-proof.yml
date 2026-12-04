@@ -1,0 +1,44 @@
+name: Full-width tenant fuel arithmetic proof
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'formal/tenant-fuel.smt2'
+      - 'aot-host/run/src/tenant_fuel.rs'
+      - '.github/workflows/tenant-fuel-proof.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify checkout and install solver
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git diff --quiet HEAD --
+          test -z "$(git ls-files --others --exclude-standard)"
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 -version
+      - name: Check exact ordered proof and nonvacuity ledger
+        run: |
+          set -euo pipefail
+          actual="$(z3 -smt2 formal/tenant-fuel.smt2)"
+          printf '%s\n' "$actual"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
+          test "$actual" = "$expected"
+      - name: Execute production arithmetic tests independently of Wasmtime engine
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          rustc --edition=2021 --test aot-host/run/src/tenant_fuel.rs -o /tmp/tenant-fuel-tests
+          /tmp/tenant-fuel-tests --nocapture
