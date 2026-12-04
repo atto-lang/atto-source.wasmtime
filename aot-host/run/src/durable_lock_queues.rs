@@ -3,6 +3,17 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Tickets are host-local capabilities. Generations alone are insufficient:
+// independent registries can allocate the same tenant generation. Never reuse
+// an issuer ID, even after its queue is dropped. No cross-process authority.
+static NEXT_ISSUER: AtomicU64 = AtomicU64::new(1);
+fn allocate_issuer(counter: &AtomicU64) -> Result<u64, &'static str> {
+    counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+        if n == 0 { None } else { n.checked_add(1) }
+    }).map_err(|_| "queue issuer exhausted")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ActorKey { id: u64, incarnation: u64 }
@@ -14,7 +25,7 @@ impl ActorKey {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ticket {
-    generation: u64, lock_id: u64, sequence: u64, operation_id: u64, actor: ActorKey,
+    issuer: u64, generation: u64, lock_id: u64, sequence: u64, operation_id: u64, actor: ActorKey,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {
@@ -34,6 +45,7 @@ impl Default for Limits {
 #[derive(Clone)]
 struct Entry { ticket: Ticket, bytes: usize, claimed: bool }
 pub(crate) struct DurableLockQueues {
+    issuer: u64,
     generation: u64,
     limits: Limits,
     lanes: HashMap<u64, VecDeque<Entry>>,
@@ -50,7 +62,8 @@ impl DurableLockQueues {
            limits.max_per_lock == 0 || limits.max_bytes == 0 {
             return Err("invalid durable queue limits");
         }
-        Ok(Self { generation, limits, lanes: HashMap::new(),
+        let issuer = allocate_issuer(&NEXT_ISSUER)?;
+        Ok(Self { issuer, generation, limits, lanes: HashMap::new(),
             operations: HashSet::new(), running: HashSet::new(),
             next_seq: 1, entries: 0, bytes: 0, accepting: true })
     }
@@ -68,7 +81,7 @@ impl DurableLockQueues {
             return Err("queue quota exceeded");
         }
         let next = self.next_seq.checked_add(1).ok_or("sequence exhausted")?;
-        let ticket = Ticket {generation:self.generation,lock_id,
+        let ticket = Ticket {issuer:self.issuer,generation:self.generation,lock_id,
             sequence:self.next_seq,operation_id,actor};
         let lane = self.lanes.entry(lock_id).or_default();
         let head = lane.is_empty();
@@ -80,7 +93,7 @@ impl DurableLockQueues {
         Ok((ticket,head))
     }
     fn head(&self, t: Ticket) -> Result<&Entry, &'static str> {
-        if t.generation != self.generation { return Err("foreign ticket"); }
+        if t.issuer != self.issuer || t.generation != self.generation { return Err("foreign ticket"); }
         let entry = self.lanes.get(&t.lock_id).and_then(|q|q.front())
             .ok_or("missing FIFO head")?;
         if entry.ticket != t { return Err("not FIFO head"); }
@@ -128,7 +141,7 @@ impl DurableLockQueues {
         Ok(self.remove_head(t))
     }
     pub(crate) fn cancel_waiter(&mut self,t:Ticket)->Result<(), &'static str>{
-        if t.generation != self.generation { return Err("foreign ticket"); }
+        if t.issuer != self.issuer || t.generation != self.generation { return Err("foreign ticket"); }
         let lane=self.lanes.get(&t.lock_id).ok_or("unknown lane")?;
         let position=lane.iter().position(|entry|entry.ticket==t).ok_or("unknown ticket")?;
         if position==0 { return Err("head is not a waiter"); }
@@ -182,6 +195,60 @@ mod tests {
         assert_eq!(a.finish(t2),Ok(None));
         assert!(a.claim(t1).is_err());
     }
+    #[test]
+    fn equal_generation_independent_queues_reject_every_foreign_operation() {
+        let mut a = DurableLockQueues::new(1, Limits::default()).unwrap();
+        let mut b = DurableLockQueues::new(1, Limits::default()).unwrap();
+        let (ah, _) = a.enqueue(actor(1), 7, 1, 2).unwrap();
+        let (aw, _) = a.enqueue(actor(2), 7, 2, 3).unwrap();
+        let (bh, _) = b.enqueue(actor(1), 7, 1, 2).unwrap();
+        let (bw, _) = b.enqueue(actor(2), 7, 2, 3).unwrap();
+        assert_ne!(ah, bh);
+        assert_ne!(aw, bw);
+        let before = b.snapshot();
+        assert!(b.claim(ah).is_err());
+        assert!(b.cancel_head(ah).is_err());
+        assert!(b.cancel_waiter(aw).is_err());
+        assert_eq!(b.snapshot(), before);
+        assert_eq!(b.claim(bh), Ok(true));
+        let claimed = b.snapshot();
+        assert!(b.finish(ah).is_err());
+        assert_eq!(b.snapshot(), claimed);
+        assert_eq!(b.finish(bh), Ok(Some(bw)));
+        assert_eq!(b.cancel_head(bw), Ok(None));
+        assert_eq!(a.cancel_waiter(aw), Ok(()));
+        assert_eq!(a.cancel_head(ah), Ok(None));
+        a.quiesce(); b.quiesce();
+        assert!(a.drained() && b.drained());
+        drop(a);
+        let mut successor = DurableLockQueues::new(1, Limits::default()).unwrap();
+        let (fresh, _) = successor.enqueue(actor(1), 7, 1, 2).unwrap();
+        assert_ne!(ah, fresh);
+        assert!(successor.claim(ah).is_err());
+        assert_eq!(successor.cancel_head(fresh), Ok(None));
+    }
+
+    #[test]
+    fn issuer_allocator_is_atomic_and_never_wraps() {
+        let counter = AtomicU64::new(1);
+        let issued = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8).map(|_| {
+                let c = &counter;
+                scope.spawn(move || (0..256).map(|_| allocate_issuer(c).unwrap()).collect::<Vec<_>>())
+            }).collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap()).collect::<HashSet<_>>()
+        });
+        assert_eq!(issued.len(), 2048);
+        assert_eq!(counter.load(Ordering::Relaxed), 2049);
+        let exhausted = AtomicU64::new(u64::MAX - 1);
+        assert_eq!(allocate_issuer(&exhausted), Ok(u64::MAX - 1));
+        assert_eq!(allocate_issuer(&exhausted), Err("queue issuer exhausted"));
+        assert_eq!(exhausted.load(Ordering::Relaxed), u64::MAX);
+        let zero = AtomicU64::new(0);
+        assert!(allocate_issuer(&zero).is_err());
+        assert_eq!(zero.load(Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn sequence_exhaustion_and_reused_operation_are_fail_closed() {
         let mut q = DurableLockQueues::new(5, Limits::default()).unwrap();
