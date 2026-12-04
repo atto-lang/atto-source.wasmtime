@@ -61,6 +61,7 @@ pub struct TenantRegistry {
     engine: Engine,
     module: Module,
     tenants: HashMap<String, Tenant>,
+    accepting: bool,
     next_generation: u64,
     max_tenants: usize,
     memory_limit_bytes: usize,
@@ -116,6 +117,7 @@ impl TenantRegistry {
             engine,
             module,
             tenants: HashMap::new(),
+            accepting: true,
             next_generation: 1,
             max_tenants,
             memory_limit_bytes,
@@ -130,6 +132,9 @@ impl TenantRegistry {
     }
 
     pub fn admit(&mut self, id: &str) -> Result<TenantHandle, Failure> {
+        if !self.accepting {
+            return Err("tenant registry is closed".into());
+        }
         if !valid_tenant_id(id) {
             return Err("invalid tenant ID".into());
         }
@@ -369,6 +374,21 @@ impl TenantRegistry {
         Ok(tenant.completions.complete(receipt)?)
     }
 
+    /// Permanently close registry-wide admission and all existing tenants.
+    /// Idempotent; does not erase accepted work or release external owners.
+    /// Broker must retain this registry and complete all obligations before drop.
+    pub(crate) fn begin_registry_shutdown(&mut self) {
+        self.accepting = false;
+        for tenant in self.tenants.values_mut() {
+            tenant.durable.quiesce();
+            tenant.phase = Phase::Quiescing;
+        }
+    }
+
+    pub(crate) fn registry_drained(&self) -> bool {
+        !self.accepting && self.tenants.is_empty()
+    }
+
     pub fn begin_shutdown(&mut self, handle: &TenantHandle) -> Result<(), Failure> {
         let tenant = self.checked_mut(handle)?;
         if tenant.phase != Phase::Running {
@@ -391,6 +411,247 @@ impl TenantRegistry {
         // cannot overlap an invoke through its safe Rust API. Production
         // brokers must serialize/await outstanding requests before calling it.
         self.tenants.remove(&handle.id);
+        Ok(())
+    }
+
+    // Debug smoke only: real Store lifecycle with BOTH ownership ledgers
+    // populated. Exercise shutdown and actual guest fuel traps, draining
+    // in either order. No concurrency or physical I/O authorization.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_dual_obligation_lifecycle(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        let mut histories = 0;
+        for round in 0..16u64 {
+            for fault in [false, true] {
+                for receipt_first in [false, true] {
+                    assert_eq!(self.active_tenants(), 0);
+                    let owner = self.admit("dual-owner")?;
+                    let peer = self.admit("dual-peer")?;
+                    let operation = round + 1;
+                    let actor = ActorKey::host_issued(1, operation)?;
+                    let receipt = self.register_external(&owner, operation)?;
+                    let foreign = self.register_external(&peer, operation)?;
+                    let (ticket, head) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, operation, 8)?;
+                    assert!(head);
+                    assert!(self.checked_mut(&owner)?.durable.claim(ticket)?);
+                    assert_eq!(self.invoke(&owner, fuel)?, 1);
+                    assert_eq!(self.invoke(&peer, fuel)?, 1);
+                    if fault {
+                        assert_eq!(self.invoke(&owner, fuel)?, 2);
+                        let err = self.invoke(&owner, fuel).expect_err("expected real fuel trap");
+                        let mut cause: Option<&(dyn Error + 'static)> = Some(err.as_ref());
+                        let mut fuel_trap = false;
+                        while let Some(e) = cause {
+                            let msg = e.to_string().to_ascii_lowercase();
+                            fuel_trap |= msg.contains("all fuel consumed") || msg.contains("out of fuel");
+                            cause = e.source();
+                        }
+                        assert!(fuel_trap, "wrong failure: {err}");
+                    } else {
+                        self.begin_shutdown(&owner)?;
+                    }
+                    assert_eq!(self.active_tenants(), 2);
+                    assert!(self.destroy(&owner).is_err());
+                    assert!(self.admit("dual-owner").is_err());
+                    assert!(self.admit("extra").is_err());
+                    assert!(self.invoke(&owner, fuel).is_err());
+                    assert!(self.register_external(&owner, operation + 100).is_err());
+                    assert!(self.checked_mut(&owner)?.durable.enqueue(actor, 2, operation + 100, 8).is_err());
+                    assert!(self.complete_external(&owner, &foreign).is_err());
+                    let snap = self.checked_mut(&owner)?.durable.snapshot();
+                    assert_eq!((snap.entries, snap.bytes, snap.locks, snap.running_actors, snap.accepting), (1, 8, 1, 1, false));
+                    if receipt_first {
+                        self.complete_external(&owner, &receipt)?;
+                        assert!(self.complete_external(&owner, &receipt).is_err());
+                        assert!(self.destroy(&owner).is_err());
+                        assert_eq!(self.checked_mut(&owner)?.durable.finish(ticket)?, None);
+                    } else {
+                        assert_eq!(self.checked_mut(&owner)?.durable.finish(ticket)?, None);
+                        assert!(self.checked_mut(&owner)?.durable.drained());
+                        assert!(self.destroy(&owner).is_err());
+                        self.complete_external(&owner, &receipt)?;
+                        assert!(self.complete_external(&owner, &receipt).is_err());
+                    }
+                    assert_eq!(self.active_tenants(), 2);
+                    assert!(self.checked_mut(&owner)?.durable.drained());
+                    self.destroy(&owner)?;
+                    assert_eq!(self.active_tenants(), 1);
+                    let fresh = self.admit("dual-owner")?;
+                    let fresh_receipt = self.register_external(&fresh, operation)?;
+                    let (fresh_ticket, _) = self.checked_mut(&fresh)?.durable.enqueue(actor, 1, operation, 8)?;
+                    assert!(self.complete_external(&fresh, &receipt).is_err());
+                    assert!(self.complete_external(&owner, &fresh_receipt).is_err());
+                    assert!(self.checked_mut(&fresh)?.durable.claim(ticket).is_err());
+                    assert!(self.checked_mut(&fresh)?.durable.claim(fresh_ticket)?);
+                    assert_eq!(self.invoke(&fresh, fuel)?, 1);
+                    assert_eq!(self.invoke(&peer, fuel)?, 2);
+                    self.begin_shutdown(&fresh)?;
+                    self.complete_external(&fresh, &fresh_receipt)?;
+                    assert!(self.destroy(&fresh).is_err());
+                    self.checked_mut(&fresh)?.durable.finish(fresh_ticket)?;
+                    self.destroy(&fresh)?;
+                    self.begin_shutdown(&peer)?;
+                    self.complete_external(&peer, &foreign)?;
+                    self.destroy(&peer)?;
+                    assert_eq!(self.active_tenants(), 0);
+                    histories += 1;
+                }
+            }
+        }
+        assert_eq!(histories, 64);
+        eprintln!("TENANT_DUAL_OBLIGATION_PASS histories=64 guest_faults=32 drain_orders=2");
+        Ok(())
+    }
+
+
+    // Exercise actual Store retirement under racing broker requests. The
+    // registry's &mut API requires serialized access; this test uses a mutex,
+    // not a new concurrent production API or a physical I/O completion oracle.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_broker_retirement_races(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        use std::sync::{Barrier, Mutex};
+        use std::thread;
+        let mut transitions = 0usize;
+        for round in 0..128u64 {
+            assert_eq!(self.active_tenants(), 0);
+            let owner = self.admit("race-owner")?;
+            let peer = self.admit("race-peer")?;
+            let receipt = self.register_external(&owner, 1)?;
+            let peer_receipt = self.register_external(&peer, 1)?;
+            let actor = ActorKey::host_issued(1, round + 1)?;
+            let (ticket, _) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, 1, 8)?;
+            assert!(self.checked_mut(&owner)?.durable.claim(ticket)?);
+            self.begin_shutdown(&owner)?;
+            let state = Mutex::new((&mut *self, Vec::<(usize, bool)>::new()));
+            let start = Barrier::new(4);
+            thread::scope(|scope| {
+                for action in 0..4 {
+                    let state = &state;
+                    let start = &start;
+                    let owner = &owner;
+                    let receipt = &receipt;
+                    scope.spawn(move || {
+                        start.wait();
+                        let mut guard = state.lock().unwrap();
+                        let registry = &mut *guard.0;
+                        let ok = match action {
+                            0 | 1 => registry.complete_external(owner, receipt).is_ok(),
+                            2 => registry.checked_mut(owner).and_then(|t| {
+                                t.durable.finish(ticket)?;
+                                Ok(())
+                            }).is_ok(),
+                            3 => registry.destroy(owner).is_ok(),
+                            _ => unreachable!(),
+                        };
+                        guard.1.push((action, ok));
+                    });
+                }
+            });
+            let (_, history) = state.into_inner().unwrap();
+            assert_eq!(history.len(), 4);
+            // Independent sequential oracle checks the observed linearization
+            // order. Duplicate completion must never consume another owner.
+            let (mut pending, mut queued, mut live) = (true, true, true);
+            let mut seen = [false; 4];
+            for (action, observed) in history {
+                assert!(!seen[action]);
+                seen[action] = true;
+                let expected = match action {
+                    0 | 1 => {
+                        let ok = live && pending;
+                        if ok { pending = false; }
+                        ok
+                    }
+                    2 => {
+                        let ok = live && queued;
+                        if ok { queued = false; }
+                        ok
+                    }
+                    3 => {
+                        let ok = live && !pending && !queued;
+                        if ok { live = false; }
+                        ok
+                    }
+                    _ => unreachable!(),
+                };
+                assert_eq!(observed, expected, "round {round} action {action}");
+                transitions += 1;
+            }
+            assert!(seen.iter().all(|x| *x));
+            assert!(!pending && !queued);
+            assert_eq!(self.active_tenants(), if live { 2 } else { 1 });
+            if live { self.destroy(&owner)?; }
+            let fresh = self.admit("race-owner")?;
+            let fresh_receipt = self.register_external(&fresh, 1)?;
+            assert!(self.complete_external(&fresh, &receipt).is_err());
+            assert!(self.complete_external(&owner, &fresh_receipt).is_err());
+            assert!(self.complete_external(&peer, &receipt).is_err());
+            assert_eq!(self.invoke(&peer, fuel)?, 1);
+            self.begin_shutdown(&fresh)?;
+            assert!(self.destroy(&fresh).is_err());
+            self.complete_external(&fresh, &fresh_receipt)?;
+            self.destroy(&fresh)?;
+            self.begin_shutdown(&peer)?;
+            assert!(self.destroy(&peer).is_err());
+            self.complete_external(&peer, &peer_receipt)?;
+            self.destroy(&peer)?;
+            assert_eq!(self.active_tenants(), 0);
+        }
+        assert_eq!(transitions, 512);
+        eprintln!("TENANT_BROKER_RETIREMENT_PASS histories=128 transitions=512");
+        Ok(())
+    }
+
+    // Real guest-backed shutdown with one already-quiescing tenant, a claimed
+    // queue entry, and independently outstanding external completion owners.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_registry_shutdown(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        assert_eq!(self.active_tenants(), 0);
+        assert!(!self.registry_drained());
+        let a = self.admit("close-a")?;
+        let b = self.admit("close-b")?;
+        let ra = self.register_external(&a, 1)?;
+        let rb = self.register_external(&b, 1)?;
+        let actor = ActorKey::host_issued(1, 1)?;
+        let (ticket, _) = self.checked_mut(&a)?.durable.enqueue(actor, 1, 1, 1)?;
+        assert!(self.checked_mut(&a)?.durable.claim(ticket)?);
+        assert_eq!(self.invoke(&a, fuel)?, 1);
+        assert_eq!(self.invoke(&b, fuel)?, 1);
+        self.begin_shutdown(&a)?;
+        self.begin_registry_shutdown();
+        self.begin_registry_shutdown();
+        assert!(!self.registry_drained());
+        assert_eq!(self.active_tenants(), 2);
+        for handle in [&a, &b] {
+            assert!(self.invoke(handle, fuel).is_err());
+            assert!(self.register_external(handle, 2).is_err());
+            assert!(self.checked_mut(handle)?.durable.enqueue(actor, 2, 2, 1).is_err());
+            assert!(self.destroy(handle).is_err());
+        }
+        assert!(self.admit("new").is_err());
+        assert!(self.admit_tenant_vm("new").is_err());
+        assert!(self.complete_external(&a, &rb).is_err());
+        self.complete_external(&b, &rb)?;
+        self.destroy(&b)?;
+        assert!(!self.registry_drained());
+        assert_eq!(self.active_tenants(), 1);
+        // With an actual free slot, admission must still be denied.
+        assert!(self.admit("close-b").is_err());
+        assert!(self.admit("new").is_err());
+        self.complete_external(&a, &ra)?;
+        assert!(self.destroy(&a).is_err());
+        self.checked_mut(&a)?.durable.finish(ticket)?;
+        self.destroy(&a)?;
+        assert!(self.registry_drained());
+        assert_eq!(self.active_tenants(), 0);
+        assert!(self.admit("close-a").is_err());
+        assert!(self.admit("new").is_err());
+        assert!(self.complete_external(&a, &ra).is_err());
+        self.begin_registry_shutdown();
+        assert!(self.registry_drained());
+        eprintln!("TENANT_REGISTRY_SHUTDOWN_PASS closed_admission=1 dual_drain=1");
         Ok(())
     }
 
