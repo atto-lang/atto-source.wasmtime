@@ -6,6 +6,7 @@ on:
     paths:
       - 'formal/tenant-fuel.smt2'
       - 'formal/tenant-invocation.smt2'
+      - 'formal/check-tenant-invocation-mutants.sh'
       - 'aot-host/run/src/tenant_isolation.rs'
       - 'aot-host/run/src/tenant_fuel.rs'
       - '.github/workflows/tenant-fuel-proof.yml'
@@ -47,6 +48,8 @@ jobs:
           printf '%s\n' "$actual"
           expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat sat)"
           test "$actual" = "$expected"
+      - name: Require actual model mutations to violate safety obligations
+        run: bash formal/check-tenant-invocation-mutants.sh
       - name: Execute production arithmetic tests independently of Wasmtime engine
         run: |
           rustup toolchain install 1.96.0 --profile minimal
