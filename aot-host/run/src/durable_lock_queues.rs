@@ -95,6 +95,15 @@ impl DurableLockQueues {
             .front_mut().ok_or("missing head")?.claimed = true;
         Ok(true)
     }
+    // Authenticate accounting before any removal or actor-lease release.
+    // Corrupt bookkeeping is not an ordinary cancellation or successful drain.
+    fn validate_removal(&self, entry: &Entry) -> Result<(), &'static str> {
+        if self.entries == 0 || self.bytes < entry.bytes ||
+            !self.operations.contains(&entry.ticket.operation_id) {
+            return Err("inconsistent queue accounting");
+        }
+        Ok(())
+    }
     fn remove_head(&mut self, t: Ticket) -> Option<Ticket> {
         let lane = self.lanes.get_mut(&t.lock_id).expect("validated head");
         let popped = lane.pop_front().expect("validated entry");
@@ -106,19 +115,27 @@ impl DurableLockQueues {
         next
     }
     pub(crate) fn finish(&mut self,t:Ticket)->Result<Option<Ticket>, &'static str>{
-        if !self.head(t)?.claimed { return Err("unclaimed finish"); }
+        let entry = self.head(t)?;
+        if !entry.claimed { return Err("unclaimed finish"); }
+        self.validate_removal(entry)?;
         if !self.running.remove(&t.actor) { return Err("not running"); }
         Ok(self.remove_head(t))
     }
     pub(crate) fn cancel_head(&mut self,t:Ticket)->Result<Option<Ticket>, &'static str>{
-        if self.head(t)?.claimed { return Err("running head cannot cancel"); }
+        let entry = self.head(t)?;
+        if entry.claimed { return Err("running head cannot cancel"); }
+        self.validate_removal(entry)?;
         Ok(self.remove_head(t))
     }
     pub(crate) fn cancel_waiter(&mut self,t:Ticket)->Result<(), &'static str>{
         if t.generation != self.generation { return Err("foreign ticket"); }
-        let lane=self.lanes.get_mut(&t.lock_id).ok_or("unknown lane")?;
+        let lane=self.lanes.get(&t.lock_id).ok_or("unknown lane")?;
         let position=lane.iter().position(|entry|entry.ticket==t).ok_or("unknown ticket")?;
         if position==0 { return Err("head is not a waiter"); }
+        let entry=lane.get(position).ok_or("missing waiter")?;
+        if entry.claimed { return Err("claimed waiter"); }
+        self.validate_removal(entry)?;
+        let lane=self.lanes.get_mut(&t.lock_id).ok_or("unknown lane")?;
         let popped=lane.remove(position).ok_or("missing waiter")?;
         self.operations.remove(&popped.ticket.operation_id);
         self.entries-=1;
@@ -219,6 +236,37 @@ mod tests {
         assert!(!q.drained());
         q.running.clear();
         assert!(q.drained());
+    }
+    #[test]
+    fn removals_validate_before_mutating_or_releasing_actor() {
+        for action in 0..3 {
+            for corrupt in 0..3 {
+                let mut q = DurableLockQueues::new(11, Limits::default()).unwrap();
+                let (head, _) = q.enqueue(actor(1), 1, 1, 2).unwrap();
+                let (waiter, _) = q.enqueue(actor(2), 1, 2, 3).unwrap();
+                let selected = if action == 2 { waiter } else { head };
+                if action == 0 { assert_eq!(q.claim(head), Ok(true)); }
+                match corrupt {
+                    0 => q.bytes = 0,
+                    1 => q.entries = 0,
+                    _ => { q.operations.remove(&selected.operation_id); }
+                }
+                let before = q.snapshot();
+                let operations = q.operations.clone();
+                let running = q.running.clone();
+                let fifo: Vec<_> = q.lanes[&1].iter().map(|e| (e.ticket, e.bytes, e.claimed)).collect();
+                let result = match action {
+                    0 => q.finish(head).map(|_| ()),
+                    1 => q.cancel_head(head).map(|_| ()),
+                    _ => q.cancel_waiter(waiter)
+                };
+                assert_eq!(result, Err("inconsistent queue accounting"));
+                assert_eq!(q.snapshot(), before);
+                assert_eq!(q.operations, operations);
+                assert_eq!(q.running, running);
+                assert_eq!(q.lanes[&1].iter().map(|e| (e.ticket,e.bytes,e.claimed)).collect::<Vec<_>>(), fifo);
+            }
+        }
     }
     #[test]
     fn quotas_cancellation_shutdown_and_separate_actors() {

@@ -5,6 +5,7 @@ mod tenant_fuel;
 // Host scheduling reference only; not linked into guest dispatch.
 #[cfg(test)] mod amortized_cooperation;
 mod durable_lock_queues;
+mod completion_ledger;
 // Native Rust reference oracle only; no runtime Wasm host imports or guest ABI.
 #[cfg(test)] mod inverted_columns;
 use std::env;
@@ -187,6 +188,62 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   registry.destroy(&healthy)?;
   if registry.active_tenants()!=0 {
    return Err("fuel starvation smoke leaked tenant Stores".into());
+  }
+  // Repeat the real fuel trap with one registered external owner. Unlike
+  // the empty failure above, the old tenant must occupy its slot until
+  // trusted completion and explicit destruction. No actual I/O is wired here.
+  let retained=registry.admit("retained")?;
+  let peer=registry.admit("peer")?;
+  let receipt=registry.register_external(&retained,1)?;
+  let peer_receipt=registry.register_external(&peer,1)?;
+  if registry.invoke(&retained,fuel)?!=1 || registry.invoke(&retained,fuel)?!=2 ||
+     registry.invoke(&peer,fuel)?!=1 {
+   return Err("external completion fixture did not initialize".into());
+  }
+  let trapped=registry.invoke(&retained,fuel).expect_err("guest must exhaust fuel");
+  let mut cause: Option<&(dyn std::error::Error + 'static)>=Some(trapped.as_ref());
+  let mut out_of_fuel=false;
+  while let Some(error)=cause {
+   let message=error.to_string().to_ascii_lowercase();
+   if message.contains("all fuel consumed") || message.contains("out of fuel") {
+    out_of_fuel=true; break;
+   }
+   cause=error.source();
+  }
+  if !out_of_fuel || registry.active_tenants()!=2 ||
+     registry.admit("retained").is_ok() || registry.admit("extra").is_ok() ||
+     registry.invoke(&retained,fuel).is_ok() ||
+     registry.register_external(&retained,2).is_ok() ||
+     registry.destroy(&retained).is_ok() ||
+     registry.complete_external(&retained,&peer_receipt).is_ok() {
+   return Err("pending external owner did not fence failed tenant".into());
+  }
+  if registry.invoke(&peer,fuel)?!=2 {
+   return Err("quarantined tenant prevented healthy peer progress".into());
+  }
+  registry.complete_external(&retained,&receipt)?;
+  if registry.complete_external(&retained,&receipt).is_ok() {
+   return Err("duplicate completion accepted".into());
+  }
+  registry.destroy(&retained)?;
+  let successor=registry.admit("retained")?;
+  let successor_receipt=registry.register_external(&successor,1)?;
+  if registry.complete_external(&successor,&receipt).is_ok() ||
+     registry.complete_external(&retained,&successor_receipt).is_ok() ||
+     registry.invoke(&successor,fuel)?!=1 {
+   return Err("stale receipt or tenant handle crossed generation".into());
+  }
+  registry.begin_shutdown(&successor)?;
+  if registry.destroy(&successor).is_ok() {
+   return Err("normal shutdown released a pending external owner".into());
+  }
+  registry.complete_external(&successor,&successor_receipt)?;
+  registry.destroy(&successor)?;
+  registry.begin_shutdown(&peer)?;
+  registry.complete_external(&peer,&peer_receipt)?;
+  registry.destroy(&peer)?;
+  if registry.active_tenants()!=0 {
+   return Err("completion receipt smoke leaked tenant Stores".into());
   }
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
