@@ -1,6 +1,15 @@
 //! Native tenant fuel accounting; no Wasm engine or allocation dependency.
 pub(crate) const MAX_FUEL: u64 = 100_000_000;
 
+// The engine receipt at instantiation cannot create additional lifetime fuel.
+// A failed check must precede identity publication and generation advancement.
+pub(crate) fn checked_initial_fuel(initial: u64, unused: u64) -> Result<u64, &'static str> {
+    if !(1..=MAX_FUEL).contains(&initial) || unused > initial {
+        return Err("invalid Wasmtime instantiation fuel accounting");
+    }
+    Ok(unused)
+}
+
 // The call allowance can bound one invocation but cannot refill a logical
 // tenant quota. Both the scheduler and the guest are unable to increase it.
 pub(crate) fn admitted_call_fuel(remaining: u64, requested: u64) -> Result<u64, &'static str> {
@@ -20,6 +29,28 @@ pub(crate) fn debit_used_fuel(remaining: &mut u64, granted: u64, unused: u64) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn instantiation_receipt_preserves_lifetime_cap() {
+        let inputs = [0, 1, 2, MAX_FUEL - 1, MAX_FUEL, MAX_FUEL + 1, u64::MAX];
+        for initial in inputs {
+            for unused in inputs {
+                let actual = checked_initial_fuel(initial, unused);
+                if initial > 0 && initial <= MAX_FUEL && unused <= initial {
+                    assert_eq!(actual, Ok(unused));
+                    assert_eq!(unused + (initial - unused), initial);
+                } else {
+                    assert!(actual.is_err(), "{initial}/{unused}");
+                }
+            }
+        }
+        for initial in 0..=64 {
+            for unused in 0..=65 {
+                assert_eq!(checked_initial_fuel(initial, unused).ok(),
+                    (initial != 0 && unused <= initial).then_some(unused));
+            }
+        }
+    }
+
     #[test]
     fn exhaustive_bounded_fuel_conservation_and_atomic_denial() {
         const LIMIT: u64 = 16;
