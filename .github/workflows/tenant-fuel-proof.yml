@@ -6,6 +6,8 @@ on:
     paths:
       - 'formal/tenant-fuel.smt2'
       - 'formal/tenant-lifecycle.smt2'
+      - 'formal/tenant-durable-retirement.smt2'
+      - 'aot-host/run/src/durable_lock_queues.rs'
       - 'formal/check-tenant-lifecycle-mutants.py'
       - 'formal/affine-scalar-parity.smt2'
       - 'formal/tenant-invocation.smt2'
@@ -105,6 +107,13 @@ jobs:
           test "$actual" = "$expected"
       - name: Require four lifecycle model mutations to expose counterexamples
         run: python3 formal/check-tenant-lifecycle-mutants.py
+      - name: Verify full-capacity durable retirement policy
+        run: |
+          set -euo pipefail
+          actual="$(z3 -smt2 formal/tenant-durable-retirement.smt2)"
+          printf '%s\n' "$actual"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat)"
+          test "$actual" = "$expected"
       - name: Require actual model mutations to violate safety obligations
         run: bash formal/check-tenant-invocation-mutants.sh
       - name: Execute production arithmetic tests independently of Wasmtime engine
@@ -112,3 +121,5 @@ jobs:
           rustup toolchain install 1.96.0 --profile minimal
           rustc --edition=2021 --test aot-host/run/src/tenant_fuel.rs -o /tmp/tenant-fuel-tests
           /tmp/tenant-fuel-tests --nocapture
+          rustc --edition=2021 --test aot-host/run/src/durable_lock_queues.rs -o /tmp/durable-queue-tests
+          /tmp/durable-queue-tests --nocapture

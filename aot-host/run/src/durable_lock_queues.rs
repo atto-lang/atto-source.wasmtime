@@ -129,7 +129,8 @@ impl DurableLockQueues {
     }
     pub(crate) fn quiesce(&mut self) { self.accepting=false; }
     pub(crate) fn drained(&self)->bool {
-        !self.accepting && self.entries==0 && self.running.is_empty()
+        !self.accepting && self.entries == 0 && self.bytes == 0 &&
+            self.running.is_empty() && self.operations.is_empty() && self.lanes.is_empty()
     }
     pub(crate) fn snapshot(&self)->Snapshot {
         Snapshot {locks:self.lanes.len(),entries:self.entries,bytes:self.bytes,
@@ -162,6 +163,36 @@ mod tests {
         assert_eq!(a.claim(t2),Ok(true));
         assert_eq!(a.finish(t2),Ok(None));
         assert!(a.claim(t1).is_err());
+    }
+    #[test]
+    fn drained_requires_all_ledgers_empty_and_admission_closed() {
+        let mut q = DurableLockQueues::new(3, Limits::default()).unwrap();
+        assert!(!q.drained());
+        let (head, _) = q.enqueue(actor(1), 1, 1, 2).unwrap();
+        let (waiter, _) = q.enqueue(actor(2), 1, 2, 3).unwrap();
+        assert_eq!(q.claim(head), Ok(true));
+        q.quiesce();
+        assert!(!q.drained());
+        assert!(q.enqueue(actor(3), 2, 3, 1).is_err());
+        assert!(q.cancel_head(head).is_err());
+        q.finish(head).unwrap();
+        assert!(!q.drained());
+        assert!(q.claim(waiter).is_err());
+        q.cancel_head(waiter).unwrap();
+        assert!(q.drained());
+        q.bytes = 1;
+        assert!(!q.drained());
+        q.bytes = 0;
+        q.operations.insert(99);
+        assert!(!q.drained());
+        q.operations.clear();
+        q.lanes.insert(99, VecDeque::new());
+        assert!(!q.drained());
+        q.lanes.clear();
+        q.running.insert(actor(99));
+        assert!(!q.drained());
+        q.running.clear();
+        assert!(q.drained());
     }
     #[test]
     fn quotas_cancellation_shutdown_and_separate_actors() {

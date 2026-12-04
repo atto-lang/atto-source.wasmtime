@@ -214,7 +214,7 @@ impl TenantRegistry {
         // All errors after the host has authorized an execution attempt
         // must pass through one cleanup path. In particular, do NOT use
         // '?' directly on set_fuel or get_typed_func outside the closure:
-        // doing so skips the Store retirement below.
+        // doing so skips the retirement or quarantine below.
         let outcome = (|| -> Result<i64, Failure> {
             checkpoint(0)?;
             let granted = admitted_call_fuel(tenant.remaining_fuel, fuel)?;
@@ -232,12 +232,16 @@ impl TenantRegistry {
             Ok(output)
         })();
 
-        // Always retire a compartment after a failed invocation, whether
-        // Wasmtime reports a trap, fuel setup error, or an ABI lookup error.
-        // Retain the old identity in the external handle to fence reopening
-        // a tenant with the same string ID after this Store is destroyed.
+        // A failed authorized invocation closes guest admission immediately.
+        // Only an empty durable queue permits physical Store retirement.
+        // Otherwise quarantine in Quiescing: do not silently discard pending
+        // host work or free the tenant slot. No guest call can reopen it.
         if outcome.is_err() {
-            self.tenants.remove(&handle.id);
+            tenant.durable.quiesce();
+            tenant.phase = Phase::Quiescing;
+            if tenant.durable.drained() {
+                self.tenants.remove(&handle.id);
+            }
         }
         outcome
     }
@@ -305,6 +309,31 @@ impl TenantRegistry {
                 return Err("invalid request changed live tenant".into());
             }
         }
+        // An injected failure with a claimed durable operation must close
+        // guest calls but retain the slot and ticket until explicit completion.
+        let held = self.admit("fault-target")?;
+        let actor = crate::durable_lock_queues::ActorKey::host_issued(1, 1)?;
+        let (ticket, _) = self.checked_mut(&held)?.durable.enqueue(actor, 1, 1, 1)?;
+        if !self.checked_mut(&held)?.durable.claim(ticket)? {
+            return Err("fault smoke could not claim ticket".into());
+        }
+        let before = self.checked_mut(&peer)?.remaining_fuel;
+        let result = self.invoke_with_checkpoint(&held, fuel, |_| Err("durable fault".into()));
+        if !matches!(result, Err(ref e) if e.to_string() == "durable fault") ||
+            self.active_tenants() != 2 || self.invoke(&held, fuel).is_ok() ||
+            self.admit("fault-target").is_ok() || self.destroy(&held).is_ok() ||
+            self.checked_mut(&peer)?.remaining_fuel != before {
+            return Err("failed invocation discarded or reopened durable work".into());
+        }
+        self.checked_mut(&held)?.durable.finish(ticket)?;
+        self.destroy(&held)?;
+        let fresh = self.admit("fault-target")?;
+        if fresh.generation == held.generation || self.invoke(&held, fuel).is_ok() ||
+            self.invoke(&fresh, fuel)? != 1 {
+            return Err("drained quarantine failed stale-handle fencing".into());
+        }
+        self.begin_shutdown(&fresh)?;
+        self.destroy(&fresh)?;
         if self.invoke(&peer, fuel)? != 8 {
             return Err("peer counter corrupted".into());
         }
