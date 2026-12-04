@@ -404,7 +404,8 @@ impl TenantRegistry {
     }
 
     /// Close admission, retire only debt-free tenants, and report how many
-    /// remain. This is a nonblocking, retryable shutdown step. The caller
+    /// remain. This retryable shutdown step never waits for external debt.
+    /// Destruction of idle Stores itself is not a hard-real-time operation. The caller
     /// retains ownership and must continue serving trusted completions.
     /// No timeout or logical failure can substitute for physical completion.
     pub(crate) fn poll_registry_shutdown(&mut self) -> usize {
@@ -720,6 +721,61 @@ impl TenantRegistry {
         assert!(self.complete_external(&a, &receipt).is_err());
         assert!(self.admit("poll-owner").is_err());
         eprintln!("TENANT_REGISTRY_POLL_PASS idle_retired=1 debt_preserved=1");
+        Ok(())
+    }
+
+    // This is an actual host-side asynchronous physical operation, not a
+    // guest import or a production broker. The scoped worker owns its socket
+    // and buffer; the Store never crosses the thread boundary. Only successful
+    // join plus result validation authorizes trusted settlement.
+    #[cfg(all(unix, oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_physical_completion_poll(&mut self, fuel: u64) -> Result<(), Failure> {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let owner = self.admit("physical-owner")?;
+        let idle = self.admit("physical-idle")?;
+        assert_eq!(self.invoke(&owner, fuel)?, 1);
+        assert_eq!(self.invoke(&idle, fuel)?, 1);
+        let (mut reader, mut writer) = UnixStream::pair()?;
+        reader.set_read_timeout(Some(Duration::from_secs(10)))?;
+        writer.set_write_timeout(Some(Duration::from_secs(10)))?;
+        // Register before launching external work; no work starts if
+        // admission is denied. The physical operation owns only host bytes.
+        let receipt = self.register_external(&owner, 1)?;
+        std::thread::scope(|scope| -> Result<(), Failure> {
+            let (started_tx, started_rx) = mpsc::sync_channel(1);
+            let (done_tx, done_rx) = mpsc::sync_channel(1);
+            let worker = scope.spawn(move || -> std::io::Result<[u8; 4]> {
+                let mut bytes = [0u8; 4];
+                started_tx.send(()).map_err(|_| std::io::Error::other("start receiver closed"))?;
+                reader.read_exact(&mut bytes)?;
+                done_tx.send(()).map_err(|_| std::io::Error::other("completion receiver closed"))?;
+                Ok(bytes)
+            });
+            started_rx.recv_timeout(Duration::from_secs(5))?;
+            // No bytes sent: operation cannot have succeeded. Logical close,
+            // a dropped handle or a poll is not a physical completion.
+            assert_eq!(self.poll_registry_shutdown(), 1);
+            assert!(self.checked_mut(&idle).is_err());
+            assert!(self.destroy(&owner).is_err());
+            assert!(self.register_external(&owner, 2).is_err());
+            assert!(matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert_eq!(self.poll_registry_shutdown(), 1);
+            writer.write_all(b"atto")?;
+            done_rx.recv_timeout(Duration::from_secs(5))?;
+            let bytes = worker.join().map_err(|_| "physical worker panicked")??;
+            assert_eq!(&bytes, b"atto");
+            // Only the trusted host settles the receipt, after the worker
+            // has exited, so its buffer and socket are no longer live.
+            self.complete_external(&owner, &receipt)?;
+            assert_eq!(self.poll_registry_shutdown(), 0);
+            assert!(self.registry_drained());
+            assert!(self.complete_external(&owner, &receipt).is_err());
+            Ok(())
+        })?;
+        eprintln!("TENANT_PHYSICAL_COMPLETION_PASS socket_read=1 joined=1");
         Ok(())
     }
 

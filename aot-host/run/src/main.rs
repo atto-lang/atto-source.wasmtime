@@ -267,8 +267,13 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   registry.verify_broker_retirement_races(fuel)?;
   registry.verify_registry_shutdown(fuel)?;
   drop(registry);
-  let mut poll_registry=tenant_isolation::TenantRegistry::new(poll_engine,poll_module,2)?;
+  let mut poll_registry=tenant_isolation::TenantRegistry::new(poll_engine.clone(),poll_module.clone(),2)?;
   poll_registry.verify_shutdown_poll(fuel)?;
+  #[cfg(unix)]
+  {
+   let mut physical_registry=tenant_isolation::TenantRegistry::new(poll_engine,poll_module,2)?;
+   physical_registry.verify_physical_completion_poll(fuel)?;
+  }
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }
