@@ -7,9 +7,11 @@ on:
       - 'formal/tenant-fuel.smt2'
       - 'formal/tenant-lifecycle.smt2'
       - 'formal/check-tenant-lifecycle-mutants.py'
+      - 'formal/affine-scalar-parity.smt2'
       - 'formal/tenant-invocation.smt2'
       - 'formal/tenant-initial-fuel.smt2'
       - 'formal/tenant-fuel-composition.smt2'
+      - 'formal/source-parity-receipt.smt2'
       - 'formal/check-tenant-invocation-mutants.sh'
       - 'formal/memoryless-profile.smt2'
       - 'formal/memoryless-local-budget.smt2'
@@ -80,6 +82,20 @@ jobs:
             printf '%s\n%s\n' "$model" "$actual"
             test "$actual" = "$expected"
           done
+      - name: Verify full-width scalar fixture arithmetic reference
+        run: |
+          set -euo pipefail
+          actual="$(z3 -smt2 formal/affine-scalar-parity.smt2)"
+          printf '%s\n' "$actual"
+          expected="$(printf '%s\n' unsat unsat unsat unsat sat sat)"
+          test "$actual" = "$expected"
+      - name: Check cross-runtime artifact identity reference model
+        run: |
+          set -euo pipefail
+          actual="$(z3 -smt2 formal/source-parity-receipt.smt2)"
+          printf '%s\n' "$actual"
+          expected="$(printf '%s\n' unsat unsat unsat sat sat sat)"
+          test "$actual" = "$expected"
       - name: Verify synchronous lifecycle and full-width generation fencing
         run: |
           set -euo pipefail

@@ -51,3 +51,25 @@ instances and checked panic-global independence. CI requires native check-only
 acceptance/rejection with no published output, but native execution has not
 yet been established. These are hand-authored portable binaries, not
 Atto-source-compiled artifacts. Production execution remains disabled.
+
+## Exact-byte cross-runtime evidence boundary
+
+The source parity gate writes an exclusive local receipt only after all four
+positive source cases have executed in both Node targets and both negative
+compilations have failed without output. Each ordered row binds the source,
+Wasm and ESM digests to the pinned public producer head. The native test checks
+that head and all twelve digests using bounded regular-file snapshots; it
+validates and compiles the exact Wasm vectors that were checked, not a reopened
+path. This is test evidence within a trusted CI checkout, not a signed
+attestation or authorization for native artifact loading.
+
+Node 22.16.0 executed the receipt writer's 11 tests (canonical row ordering,
+malformed/missing/duplicate rows or digests, and exclusive publication).
+The reference SMT model formal/source-parity-receipt.smt2, exact Git blob
+71de34c4fbf7d23afa017858bbf46f74a341941b, executed in Z3 4.13.3.0 with
+three UNSAT and three SAT outcomes. Byte identity is conditional on no
+collision for the compared digests and consuming the checked snapshot.
+The SAT controls explicitly demonstrate the model does not prove hash
+injectivity and that reopening after validation is not equivalent.
+Rust receipt tests, actual compiler-produced artifact parity, and native
+execution still require executed CI; no change to the production-denial gate.
