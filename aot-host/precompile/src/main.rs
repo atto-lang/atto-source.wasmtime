@@ -2,6 +2,8 @@
 #[path="../../io.rs"] mod io;
 mod wasm_admission;
 mod publish;
+#[cfg(test)]
+mod memoryless_outcomes;
 use std::env;
 use sha2::{Digest,Sha256};
 use wasmtime::Module;
