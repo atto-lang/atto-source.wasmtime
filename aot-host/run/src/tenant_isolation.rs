@@ -362,4 +362,32 @@ mod tests {
         // The real Wasmtime multi-Store proof lives in smoke.sh; constants
         // alone do not demonstrate memory separation or native execution.
     }
+
+    #[test]
+    fn tenant_id_unicode_scalar_refinement_against_independent_ascii_oracle() {
+        fn oracle(id: &str) -> bool {
+            !id.is_empty() && id.len() <= 128 && id != "." && id != ".." &&
+                id.chars().all(|c| matches!(c as u32, 48..=57 | 65..=90 | 97..=122 | 45 | 46 | 95))
+        }
+        let mut cases = 0_u64;
+        for n in 0..=0xffff {
+            if let Some(c) = char::from_u32(n) {
+                for id in [c.to_string(), format!("a{c}"), format!("{c}a")] {
+                    assert_eq!(valid_tenant_id(&id), oracle(&id), "{id:?}");
+                    cases += 1;
+                }
+            }
+        }
+        for n in 0..=130 {
+            let id = "a".repeat(n);
+            assert_eq!(valid_tenant_id(&id), oracle(&id));
+            cases += 1;
+        }
+        for id in ["..", "...", ".a", "a.", "a..", "../a", "a/b", "a\\b", "a\n", "a\r", "a\u{2028}", "a\u{2029}", "😀"] {
+            assert_eq!(valid_tenant_id(id), oracle(id));
+            cases += 1;
+        }
+        assert_eq!(cases, (65536 - 2048) * 3 + 131 + 13);
+        println!("native tenant ID scalar cases: {cases}");
+    }
 }

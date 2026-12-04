@@ -1,0 +1,13 @@
+# Native tenant admission and conserved fuel invariants
+
+Scope: bounded host registry; no compiled AttoLang guest, Wasmtime implementation internals, production sandbox or real-time proof.
+
+## Tenant identity
+
+The admitted language is 1..128 ASCII characters from [A-Za-z0-9_.-], excluding the complete identifiers "." and "..". Since ASCII encodes as one byte and one UTF-16 code unit, the Rust byte-length and JavaScript string-length checks agree on all admitted identifiers. Every other Unicode scalar is rejected; isolated UTF-16 surrogates can only occur in the JS input domain and must also be rejected. The Rust unit test checks every representable BMP scalar in three positions and explicit boundaries; the JS counterpart is [atto-source.wasm #499](https://github.com/atto-lang/atto-source.wasm/pull/499).
+
+## Fuel
+
+Let M be MAX_FUEL, R the remaining lifetime balance, q the requested allowance, g the grant, and u the unused allowance. Admission requires 0 <= R <= M, 1 <= q <= M, and g=min(R,q)>0. A valid receipt requires 1 <= g <= R and 0 <= u <= g. The debit is R'=R-(g-u). Since 0 <= g-u <= g <= R, unsigned subtraction cannot underflow; 0 <= R' <= R <= M. Invalid receipts leave R unchanged. Inductively, for any finite sequence of accepted calls, R_n + sum(g_i-u_i)=R_0. A rejected operation cannot mint quota. Engine traps retire the Store in the registry; this algebra is a fuel-ledger invariant, not a proof of Wasmtime instruction metering or OS-level resource isolation.
+
+The Rust bounded exploration checks actual admission/debit helpers against an independent spent-ledger oracle across reachable states over six calls. Full-width corrupt balances and requests are explicit negative cases. The proof above is algebraic; no SMT/Kani solver or native Cargo execution is claimed by this document.

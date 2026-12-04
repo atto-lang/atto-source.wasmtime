@@ -5,12 +5,13 @@ pub(crate) const MAX_FUEL: u64 = 100_000_000;
 // tenant quota. Both the scheduler and the guest are unable to increase it.
 pub(crate) fn admitted_call_fuel(remaining: u64, requested: u64) -> Result<u64, &'static str> {
     if !(1..=MAX_FUEL).contains(&requested) { return Err("tenant fuel outside admission bounds"); }
+    if remaining > MAX_FUEL { return Err("invalid tenant lifetime fuel balance"); }
     let granted = remaining.min(requested);
     if granted == 0 { Err("tenant fuel exhausted") } else { Ok(granted) }
 }
 
 pub(crate) fn debit_used_fuel(remaining: &mut u64, granted: u64, unused: u64) -> Result<(), &'static str> {
-    if granted == 0 || granted > *remaining || unused > granted { return Err("invalid Wasmtime fuel accounting"); }
+    if *remaining > MAX_FUEL || granted == 0 || granted > *remaining || unused > granted { return Err("invalid Wasmtime fuel accounting"); }
     *remaining = remaining.checked_sub(granted - unused)
         .ok_or("tenant fuel accounting underflow")?;
     Ok(())
@@ -68,5 +69,68 @@ mod tests {
         debit_used_fuel(&mut remaining, 1, 0).unwrap();
         assert_eq!(remaining, 0);
         assert!(admitted_call_fuel(remaining, MAX_FUEL).is_err());
+    }
+
+    #[test]
+    fn overbudget_balance_is_never_admitted_or_mutated() {
+        for initial in [MAX_FUEL + 1, u64::MAX] {
+            for request in [0, 1, MAX_FUEL, MAX_FUEL + 1, u64::MAX] {
+                assert!(admitted_call_fuel(initial, request).is_err());
+            }
+            for (grant, unused) in [(0,0), (1,0), (1,1), (MAX_FUEL,0), (u64::MAX,u64::MAX)] {
+                let mut balance = initial;
+                assert!(debit_used_fuel(&mut balance, grant, unused).is_err());
+                assert_eq!(balance, initial);
+            }
+        }
+    }
+
+    #[test]
+    fn bounded_multi_call_refinement_against_independent_spent_ledger() {
+        // Exhaust all reachable (remaining, spent) states for six steps,
+        // retaining distinct balances instead of duplicating equal histories.
+        // Invalid receipts must not change either ledger. Valid receipts
+        // conserve the initial quota including calls that consume zero fuel.
+        let mut transitions = 0_u64;
+        for initial in 0_u64..=8 {
+            let mut states = std::collections::BTreeSet::from([(initial, 0_u64)]);
+            for _ in 0..6 {
+                let mut next = std::collections::BTreeSet::new();
+                for (balance, spent) in states {
+                    assert_eq!(balance + spent, initial);
+                    for request in 0_u64..=9 {
+                        let expected = (request != 0 && spent < initial)
+                            .then(|| request.min(initial - spent));
+                        let actual = admitted_call_fuel(balance, request).ok();
+                        assert_eq!(actual, expected);
+                        // No grant means no invocation; test the denied transition.
+                        if actual.is_none() {
+                            next.insert((balance, spent));
+                            transitions += 1;
+                            continue;
+                        }
+                        let grant = actual.unwrap();
+                        for unused in 0_u64..=9 {
+                            let mut after = balance;
+                            let result = debit_used_fuel(&mut after, grant, unused);
+                            let new_spent = if unused <= grant {
+                                assert!(result.is_ok());
+                                spent + grant - unused
+                            } else {
+                                assert!(result.is_err());
+                                spent
+                            };
+                            assert_eq!(after, initial - new_spent);
+                            assert!(after <= balance);
+                            next.insert((after, new_spent));
+                            transitions += 1;
+                        }
+                    }
+                }
+                states = next;
+            }
+        }
+        assert!(transitions > 10_000);
+        println!("bounded multi-call fuel transitions: {transitions}");
     }
 }
