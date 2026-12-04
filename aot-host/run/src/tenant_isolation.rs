@@ -21,7 +21,7 @@ use wasmtime::{Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder}
 
 type Failure = Box<dyn Error>;
 const MAX_TENANTS: usize = 32;
-use crate::tenant_fuel::{MAX_FUEL, admitted_call_fuel, debit_used_fuel};
+use crate::tenant_fuel::{MAX_FUEL, admitted_call_fuel, checked_initial_fuel, debit_used_fuel};
 const GUEST_MEMORY_BYTES: usize = 2 * 65536;
 
 // Private Arc identity cannot be reconstructed from an untrusted tenant ID
@@ -160,7 +160,7 @@ impl TenantRegistry {
         store.set_fuel(self.initial_fuel)?;
         let instance = Instance::new(&mut store, &self.module, &[])?;
         // Preserve any instantiation charge instead of assigning fresh fuel.
-        let remaining_fuel = store.get_fuel()?;
+        let remaining_fuel = checked_initial_fuel(self.initial_fuel, store.get_fuel()?)?;
         let identity = Arc::new(());
         let handle = TenantHandle {
             id: id.to_string(),
