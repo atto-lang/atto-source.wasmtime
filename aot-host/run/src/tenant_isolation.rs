@@ -68,6 +68,24 @@ pub struct TenantRegistry {
     initial_fuel: u64,
 }
 
+// This is an in-process, compiler-free experimental host, not a durable
+// external broker. Dropping a registry with outstanding work is an ownership
+// contract violation. Do not unwind or silently release live Stores: terminate
+// the process instead. Production must supervise the process and reconcile
+// external resources independently; abort is not a physical completion receipt.
+impl Drop for TenantRegistry {
+    fn drop(&mut self) {
+        self.begin_registry_shutdown();
+        if self.tenants.values().any(|tenant|
+            !tenant.durable.drained() || !tenant.completions.is_empty())
+        {
+            // No logging, user callback, allocation or blocking I/O in this
+            // fatal path: stderr itself could be locked or backpressured.
+            std::process::abort();
+        }
+    }
+}
+
 fn valid_tenant_id(id: &str) -> bool {
     // Dot path components must not be usable as tenant identities, even
     // though this in-memory registry does not currently expose filesystem I/O.
@@ -652,6 +670,44 @@ impl TenantRegistry {
         self.begin_registry_shutdown();
         assert!(self.registry_drained());
         eprintln!("TENANT_REGISTRY_SHUTDOWN_PASS closed_admission=1 dual_drain=1");
+        Ok(())
+    }
+
+    // Debug-only subprocess fixture. The ordinary return path must be
+    // unreachable when either ownership ledger still has debt.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn prepare_drop_smoke(&mut self, mode: &str, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        let owner = self.admit("drop-owner")?;
+        if self.invoke(&owner, fuel)? != 1 {
+            return Err("drop fixture requires counter guest".into());
+        }
+        let actor = ActorKey::host_issued(1, 1)?;
+        match mode {
+            "receipt" => {
+                let _receipt = self.register_external(&owner, 1)?;
+                // A dropped receipt cannot silently settle its registered debt.
+            }
+            "claimed" => {
+                let (ticket, _) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, 1, 1)?;
+                assert!(self.checked_mut(&owner)?.durable.claim(ticket)?);
+            }
+            "waiting" => {
+                let _ticket = self.checked_mut(&owner)?.durable.enqueue(actor, 1, 1, 1)?;
+            }
+            "drained" => {
+                let receipt = self.register_external(&owner, 1)?;
+                let (ticket, _) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, 1, 1)?;
+                assert!(self.checked_mut(&owner)?.durable.claim(ticket)?);
+                self.begin_registry_shutdown();
+                self.complete_external(&owner, &receipt)?;
+                self.checked_mut(&owner)?.durable.finish(ticket)?;
+                self.destroy(&owner)?;
+                assert!(self.registry_drained());
+            }
+            "empty-ledgers" => { /* a live but idle Store is safe to drop */ }
+            _ => return Err("unknown drop smoke mode".into()),
+        }
         Ok(())
     }
 

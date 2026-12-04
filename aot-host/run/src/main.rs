@@ -34,7 +34,15 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let fuel_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-starvation-smoke");
  let conserve_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-conservation-smoke");
  let fault_smoke=all_args.first().map(String::as_str)==Some("--tenant-invocation-fault-smoke");
- let args=if tenant_smoke || growth_smoke || fuel_smoke || conserve_smoke || fault_smoke {&all_args[1..]} else {&all_args[..]};
+ let drop_mode=match all_args.first().map(String::as_str) {
+  Some("--tenant-drop-receipt-smoke")=>Some("receipt"),
+  Some("--tenant-drop-claimed-smoke")=>Some("claimed"),
+  Some("--tenant-drop-waiting-smoke")=>Some("waiting"),
+  Some("--tenant-drop-drained-smoke")=>Some("drained"),
+  Some("--tenant-drop-idle-smoke")=>Some("empty-ledgers"),
+  _=>None,
+ };
+ let args=if tenant_smoke || growth_smoke || fuel_smoke || conserve_smoke || fault_smoke || drop_mode.is_some() {&all_args[1..]} else {&all_args[..]};
  if args.len()!=2 && args.len()!=3{
   return Err("usage (insecure debug only): run-aot LOCAL.cwasm INSECURE_DEV_SHA256 [FUEL]".into());
  }
@@ -65,6 +73,14 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  // A guest-supplied pin or self-reported manifest is never sufficient.
  let module=unsafe{Module::deserialize(&engine,&bytes)?};
  profile::check_abi(&module)?;
+ if let Some(mode)=drop_mode {
+  let mut registry=tenant_isolation::TenantRegistry::new(engine,module,2)?;
+  registry.prepare_drop_smoke(mode,fuel)?;
+  eprintln!("TENANT_REGISTRY_DROP_ENTER mode={mode}");
+  drop(registry);
+  println!("TENANT_REGISTRY_DROP_RETURNED mode={mode}");
+  return Ok(());
+ }
  if fault_smoke {
   let mut registry=tenant_isolation::TenantRegistry::new(engine,module,2)?;
   registry.invocation_fault_smoke(fuel)?;
