@@ -63,6 +63,10 @@ pub fn validate_scalar_module(wasm:&[u8])->Result<(),Box<dyn Error>>{
  // type, global or function body can carry managed references or Wasm-GC
  // instructions even when it has no table, imports, or start section.
  // Use the exact same immutable snapshot that will be compiled by Wasmtime.
+ validate_strict_features(wasm)
+}
+
+fn validate_strict_features(wasm:&[u8])->Result<(),Box<dyn Error>>{
  let mut features=WasmFeatures::default();
  features.remove(
   WasmFeatures::GC |
@@ -80,6 +84,57 @@ pub fn validate_scalar_module(wasm:&[u8])->Result<(),Box<dyn Error>>{
  Validator::new_with_features(features).validate_all(wasm)?;
  Ok(())
 }
+
+/// Experimental check-only profile for memoryless Atto scalar guests.
+/// No changes to the existing memory-bearing admission or runner.
+pub fn validate_memoryless_scalar_module(wasm:&[u8])->Result<(),Box<dyn Error>>{
+ use wasmparser::{Operator,ValType};
+ let mut globals=false;
+ let mut exports=false;
+ for payload in Parser::new(0).parse_all(wasm){
+  match payload?{
+   Payload::Version{encoding,..} if matches!(encoding,Encoding::Module)=>{},
+   Payload::GlobalSection(reader)=>{
+    if globals || reader.count()!=1{return Err("memoryless guest requires exactly one panic global".into());}
+    globals=true;
+    for g in reader{
+     let g=g?;
+     if g.ty.content_type!=ValType::I32 || !g.ty.mutable || g.ty.shared{
+      return Err("memoryless panic global must be private mutable i32".into());
+     }
+     let mut ops=g.init_expr.get_operators_reader();
+     if !matches!(ops.read()?,Operator::I32Const{value:0}) ||
+        !matches!(ops.read()?,Operator::End) || !ops.eof(){
+      return Err("memoryless panic global must initialize to literal zero".into());
+     }
+    }
+   }
+   Payload::ExportSection(reader)=>{
+    if exports || reader.count()!=2{return Err("memoryless guest requires exactly main and panic_code exports".into());}
+    exports=true;
+    let (mut main,mut panic)=(false,false);
+    for e in reader{
+     let e=e?;
+     let seen=match (e.name,e.kind,e.index){
+      ("main",ExternalKind::Func,_)=>&mut main,
+      ("panic_code",ExternalKind::Global,0)=>&mut panic,
+      _=>return Err("unexpected memoryless export".into()),
+     };
+     if *seen{return Err("duplicate memoryless export".into());}
+     *seen=true;
+    }
+    if !main || !panic{return Err("missing memoryless export".into());}
+   }
+   Payload::TypeSection(_) | Payload::FunctionSection(_) |
+   Payload::CodeSectionStart{..} | Payload::CodeSectionEntry(_) |
+   Payload::CustomSection(_) | Payload::End(_)=>{},
+   _=>return Err("section forbidden in memoryless scalar profile".into()),
+  }
+ }
+ if !globals || !exports{return Err("missing memoryless scalar global or exports".into());}
+ validate_strict_features(wasm)
+}
+
 #[cfg(test)]
 mod tests{
  use super::*;
