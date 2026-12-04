@@ -27,3 +27,35 @@ On 2026-12-04, the original invocation model was reconstructed locally and verif
 ### Implementation fault-injection gate (authored, pending native execution)
 
 The debug-only AOT counter smoke exercises six injected failures immediately before admission, fuel setup, typed lookup, guest call, engine receipt and debit, through the same private invocation implementation used by the normal no-op checkpoint path. It requires the exact injected error, ordered prefix, offender removal, stale-handle rejection, fresh-generation memory reset and independent peer fuel/counter state. Three corrupt balance and three invalid request cases exercise actual public invocation without injected checkpoints. The existing release-mode denial is also tested against the new smoke flag. This is a synchronous checkpoint test, not actual Wasmtime API failure injection at every stage or a concurrent proof. Native execution is NOT_EXECUTED until a stepful receipt exists.
+
+## Initial engine receipt before publication (follow-up)
+
+The initial allowance is finite and validated before Store instantiation. The
+engine-reported unused fuel must be no greater than that exact allowance, not
+merely no greater than MAX_FUEL. The new `checked_initial_fuel` helper checks
+the receipt before constructing/publishing the handle, inserting the tenant or
+advancing the generation. An error drops the unpublished Store; no new
+generation or tenant entry is committed by that path. Zero unused fuel is
+allowed at publication, but the subsequent invocation cannot obtain a positive
+grant. This is a defensive check; it does not imply that Wasmtime actually
+returns an invalid receipt.
+
+The helper has 49 full-width boundary pairs and 4,290 bounded pairs authored
+in Rust. Native execution is still NOT_EXECUTED. The reference
+`formal/tenant-initial-fuel.smt2` model (blob
+`416c0abae9adb16b880837755bef458b2ad8d98d`) was executed locally with
+Z3 4.13.3.0: four UNSAT obligations and three SAT controls. It covers
+widened conservation, invalid-receipt publication rejection, bounded
+publication counters, and exhausted allowance. Publication is an abstract
+atomic transition, not a proof of Rust allocation failure, concurrency, or
+Wasmtime's engine implementation. The control witnesses include a cap-only
+guard allowing a receipt above the initial allowance and ignoring a positive
+setup charge. No production admission or native deserialization change.
+
+PR #2 is the canonical integration candidate for the overlapping PR #1:
+the stronger full-width proof and bounded tests retain the prior coverage
+with out-of-range initial balances explicitly denied. PR #4 is separate.
+The browser host's native-ID parity change is already present in its main
+implementation and the exact test blob from PR #499 is also on main;
+no duplicate patch is necessary. Browser worker quotas are not Wasmtime
+instruction fuel, and no cross-host metering equivalence is claimed.
