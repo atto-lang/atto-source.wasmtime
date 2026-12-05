@@ -11,49 +11,83 @@ MUTANTS = [
     "reserve_without_physical",
     "(debt s) (+ (physical s) 1)))",
     "(debt s) (physical s)))",
-    2
+    [
+      2
+    ]
   ],
   [
     "launch_keeps_reservation",
     "(u s) 0 (+ (l s) 1)",
     "(u s) 1 (+ (l s) 1)",
-    2
+    [
+      2
+    ]
   ],
   [
     "exit_keeps_latch",
     "(- (debt s) 1) (- (physical s) 1)",
     "(debt s) (- (physical s) 1)",
-    2
+    [
+      2
+    ]
   ],
   [
     "rollback_keeps_physical",
     "(- (physical s) (r s))))",
     "(physical s)))",
-    2
+    [
+      2,
+      7
+    ]
   ],
   [
     "rollback_keeps_latch",
     "(- (debt s) (+ (u s) (r s)))",
     "(debt s)",
-    2
+    [
+      2,
+      7
+    ]
   ],
   [
     "publish_before_ready",
     "(and (= (stage s) 1) (= (u s) 0) (= (r s) 0) (= t (publish s)))",
     "(and (= (stage s) 1) (= t (publish s)))",
-    2
+    [
+      2
+    ]
   ],
   [
     "admit_after_stop",
     "(and (= (mode s) 0) (gate s)))",
     "(gate s))",
-    4
+    [
+      4
+    ]
   ],
   [
     "admit_before_ready",
     "(and (= (mode s) 0) (gate s)))",
     "(= (mode s) 0))",
-    3
+    [
+      3
+    ]
+  ],
+  [
+    "publish_with_unattempted",
+    "(and (= (stage s) 1) (= (u s) 0) (= (r s) 0) (= t (publish s)))",
+    "(and (= (stage s) 1) (= (r s) 0) (= t (publish s)))",
+    [
+      2
+    ]
+  ],
+  [
+    "publish_with_reserved",
+    "(and (= (stage s) 1) (= (u s) 0) (= (r s) 0) (= t (publish s)))",
+    "(and (= (stage s) 1) (= (u s) 0) (= t (publish s)))",
+    [
+      2
+    ]
   ]
 ]
 
@@ -70,15 +104,16 @@ def main():
     if solve(MODEL) != EXPECTED:
         raise RuntimeError("baseline changed")
     with tempfile.TemporaryDirectory(prefix="startup-rollback-") as td:
-        for name, old, new, query in MUTANTS:
-            if original.count(old) != 1 or old == new or EXPECTED[query-1] != "unsat":
+        for name, old, new, queries in MUTANTS:
+            if original.count(old) != 1 or old == new or any(EXPECTED[q-1] != "unsat" for q in queries):
                 raise RuntimeError(f"invalid mutation {name}")
             target = pathlib.Path(td) / (name + ".smt2")
             target.write_text(original.replace(old, new))
-            if solve(target)[query-1] != "sat":
+            result = solve(target)
+            if any(result[q-1] != "sat" for q in queries):
                 raise RuntimeError(f"undetected mutation {name}")
-            print(f"STARTUP_ROLLBACK_MUTANT_DETECTED {name} query={query}")
-    print("STARTUP_ROLLBACK_MUTATION_PASS 8 MUTANTS 16 BASELINE ABSTRACT_ONLY")
+            print(f"STARTUP_ROLLBACK_MUTANT_DETECTED {name} queries={queries}")
+    print("STARTUP_ROLLBACK_MUTATION_PASS 10 MUTANTS 12 TARGETED QUERIES 16 BASELINE ABSTRACT_ONLY")
 
 if __name__ == "__main__":
     main()
