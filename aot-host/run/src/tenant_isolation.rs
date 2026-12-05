@@ -61,6 +61,8 @@ struct Tenant {
 
 #[cfg(unix)]
 struct PendingRead {
+    // Private descriptor for requesting read shutdown, never a completion token.
+    cancel: std::os::unix::net::UnixStream,
     receipt: ExternalCompletion,
     worker: std::thread::JoinHandle<std::io::Result<[u8; 4]>>,
 }
@@ -419,12 +421,21 @@ impl TenantRegistry {
         socket: std::os::unix::net::UnixStream) -> Result<(), Failure>
     {
         use std::io::Read;
+        // Authenticate first; all admission and polling are serialized by
+        // &mut self. Count unjoined workers, not merely running threads.
+        // No hidden queue or reservation on capacity rejection.
+        self.checked_mut(handle)?;
+        const MAX_SOCKET_WORKERS: usize = 2;
+        if self.tenants.values().filter(|t| t.pending_read.is_some()).count() >= MAX_SOCKET_WORKERS {
+            return Err("socket worker capacity exhausted".into());
+        }
         let tenant = self.checked_mut(handle)?;
         if tenant.phase != Phase::Running || tenant.pending_read.is_some() {
             return Err("socket read admission closed or busy".into());
         }
         socket.set_nonblocking(false)?;
         socket.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        let cancel = socket.try_clone()?;
         let receipt = tenant.completions.register(operation)?;
         match std::thread::Builder::new().spawn(move || {
             let mut socket = socket;
@@ -433,7 +444,7 @@ impl TenantRegistry {
             Ok(bytes)
         }) {
             Ok(worker) => {
-                tenant.pending_read = Some(PendingRead { receipt, worker });
+                tenant.pending_read = Some(PendingRead { cancel, receipt, worker });
                 Ok(())
             }
             Err(error) => {
@@ -443,6 +454,18 @@ impl TenantRegistry {
                 Err(error.into())
             }
         }
+    }
+
+    /// Request cancellation of an admitted read. Shutdown only interrupts
+    /// socket I/O; it does not consume a receipt or release a worker slot.
+    /// A racing successful read remains a valid result. The caller must poll
+    /// and join the worker regardless of this request's outcome.
+    #[cfg(unix)]
+    pub(crate) fn request_socket_cancel(&mut self, handle: &TenantHandle) -> Result<(), Failure> {
+        let tenant = self.checked_mut(handle)?;
+        let pending = tenant.pending_read.as_ref().ok_or("no admitted socket read")?;
+        pending.cancel.shutdown(std::net::Shutdown::Read)?;
+        Ok(())
     }
 
     /// None means no completed read to deliver yet, never a physical ack.
@@ -457,11 +480,12 @@ impl TenantRegistry {
         if !tenant.pending_read.as_ref().is_some_and(|p| p.worker.is_finished()) {
             return Ok(None);
         }
-        let PendingRead { receipt, worker } = tenant.pending_read.take().expect("checked pending read");
+        let PendingRead { cancel, receipt, worker } = tenant.pending_read.take().expect("checked pending read");
         let outcome = worker.join().unwrap_or_else(|_| Err(std::io::Error::other("socket worker panicked")));
         // Only after join returns can the ledger release physical ownership.
         // An unexpected ledger mismatch retains remaining debt, never invents
         // a successful receipt or permits a live worker to escape.
+        drop(cancel);
         tenant.completions.complete(&receipt)?;
         Ok(Some(outcome))
     }
@@ -897,6 +921,72 @@ impl TenantRegistry {
         assert!(self.registry_drained());
         assert!(self.poll_socket_read(&a).is_err());
         eprintln!("TENANT_SOCKET_BROKER_PASS success=1 eof=1 joined=2");
+        Ok(())
+    }
+
+    // Actual cancellation/capacity regression. A cancelled but unjoined
+    // worker occupies capacity, even if the OS read has already returned.
+    #[cfg(all(unix, oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_socket_cancel_budget(&mut self, fuel: u64) -> Result<(), Failure> {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        use std::time::{Duration, Instant};
+        let a = self.admit("cancel-a")?;
+        let b = self.admit("cancel-b")?;
+        let c = self.admit("cancel-c")?;
+        for handle in [&a, &b, &c] { assert_eq!(self.invoke(handle, fuel)?, 1); }
+        let (ra, _wa) = UnixStream::pair()?;
+        let (rb, mut wb) = UnixStream::pair()?;
+        self.start_socket_read(&a, 1, ra)?;
+        self.start_socket_read(&b, 1, rb)?;
+        let (rc, _wc) = UnixStream::pair()?;
+        assert!(self.start_socket_read(&c, 1, rc).is_err());
+        assert!(self.checked_mut(&c)?.ownership_drained());
+        self.request_socket_cancel(&a)?;
+        // No join yet, even after logical cancellation.
+        let (rc, _wc) = UnixStream::pair()?;
+        assert!(self.start_socket_read(&c, 1, rc).is_err());
+        assert!(self.checked_mut(&c)?.ownership_drained());
+        self.begin_shutdown(&a)?;
+        assert!(self.destroy(&a).is_err());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = self.poll_socket_read(&a)? {
+                assert_eq!(result.expect_err("cancelled read").kind(), std::io::ErrorKind::UnexpectedEof);
+                break;
+            }
+            if Instant::now() >= deadline { return Err("cancelled read did not terminate".into()); }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(self.request_socket_cancel(&a).is_err());
+        self.destroy(&a)?;
+        let (rc, mut wc) = UnixStream::pair()?;
+        self.start_socket_read(&c, 1, rc)?;
+        // Complete the other reads. A late cancellation may race with an
+        // already successful read; either physical terminal result is safe.
+        wb.write_all(b"atto")?;
+        wc.write_all(b"atto")?;
+        self.request_socket_cancel(&c)?;
+        assert_eq!(self.poll_registry_shutdown(), 2);
+        for (handle, must_succeed) in [(&b, true), (&c, false)] {
+            loop {
+                if let Some(result) = self.poll_socket_read(handle)? {
+                    match result {
+                        Ok(bytes) => assert_eq!(bytes, *b"atto"),
+                        Err(error) => {
+                            assert!(!must_succeed);
+                            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+                        }
+                    }
+                    break;
+                }
+                if Instant::now() >= deadline { return Err("socket read did not terminate".into()); }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        assert_eq!(self.poll_registry_shutdown(), 0);
+        assert!(self.registry_drained());
+        eprintln!("TENANT_SOCKET_CANCEL_BUDGET_PASS joined=3 capacity=2");
         Ok(())
     }
 

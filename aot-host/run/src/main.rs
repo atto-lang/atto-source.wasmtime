@@ -273,8 +273,10 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   {
    let mut physical_registry=tenant_isolation::TenantRegistry::new(poll_engine.clone(),poll_module.clone(),2)?;
    physical_registry.verify_physical_completion_poll(fuel)?;
-   let mut socket_registry=tenant_isolation::TenantRegistry::new(poll_engine,poll_module,2)?;
+   let mut socket_registry=tenant_isolation::TenantRegistry::new(poll_engine.clone(),poll_module.clone(),2)?;
    socket_registry.verify_socket_broker(fuel)?;
+   let mut cancel_registry=tenant_isolation::TenantRegistry::new(poll_engine,poll_module,3)?;
+   cancel_registry.verify_socket_cancel_budget(fuel)?;
   }
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
