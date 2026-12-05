@@ -1,0 +1,28 @@
+name: Durable message recovery finite reference
+on:
+  pull_request:
+    paths: ['formal/durable-message-recovery-reference.mjs', '.github/workflows/durable-message-recovery-reference.yml']
+  push:
+    branches: [main]
+    paths: ['formal/durable-message-recovery-reference.mjs', '.github/workflows/durable-message-recovery-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute pinned finite recovery reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/durable-message-recovery-reference.mjs)" = 7b7576b53966ccf6964f1af0785f5d89476db39c
+          timeout 30 node formal/durable-message-recovery-reference.mjs
+          git diff --exit-code HEAD --
