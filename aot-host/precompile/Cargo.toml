@@ -1,5 +1,6 @@
 [package]
 name="oreslang-aot-build"
+default-run="oreslang-aot-build"
 version="0.1.0"
 edition="2021"
 publish=false
@@ -9,3 +10,13 @@ sha2="=0.10.9"
 wasmparser="=0.258.3"
 libc="=0.2.186"
 tempfile="=3.23.0"
+
+[[bin]]
+name="oreslang-aot-build"
+path="src/main.rs"
+
+[[bin]]
+name="atto-aot-build"
+path="src/atto_alias.rs"
+test=false
+bench=false
