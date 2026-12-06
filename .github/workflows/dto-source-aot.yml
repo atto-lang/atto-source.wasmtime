@@ -1,0 +1,96 @@
+name: DTO bounded scalar source guest strict AOT development test
+on:
+  push:
+    branches: ['test/dto-aot-guest-20261206']
+permissions:
+  contents: read
+jobs:
+  dto:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Build independent native precompiler and compiler-free development runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.sha }}"
+          test -z "$(git status --porcelain)"
+          test "$(git rev-parse HEAD^)" = "d3378b056b9ea5d40aa47293136cdf49d189e704"
+          test "$(git rev-parse HEAD^^{tree})" = "6315442ba583ba7f7b08775cfe63b05d41ad08b8"
+          rustup toolchain install 1.96.0 --profile minimal
+          cargo +1.96.0 build --locked --manifest-path aot-host/precompile/Cargo.toml
+          cargo +1.96.0 build --locked --manifest-path aot-host/run/Cargo.toml
+          cargo +1.96.0 tree --locked --manifest-path aot-host/run/Cargo.toml --features insecure-dev-caller-pin > "$RUNNER_TEMP/runtime-tree.txt"
+          if grep -E 'wasmtime(-internal)?-(cranelift|winch)' "$RUNNER_TEMP/runtime-tree.txt"; then exit 1; fi
+          cp aot-host/run/target/debug/oreslang-aot-run "$RUNNER_TEMP/default-runner"
+          cargo +1.96.0 build --locked --manifest-path aot-host/run/Cargo.toml --features insecure-dev-caller-pin
+      - name: Generate trusted source-compiled bounded Wasm corpus and run local AOT tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          builder="$GITHUB_WORKSPACE/aot-host/precompile/target/debug/oreslang-aot-build"
+          runner="$GITHUB_WORKSPACE/aot-host/run/target/debug/oreslang-aot-run"
+          fetch_source() {
+            local repo="$1" head="$2" tree="$3" dest="$4"
+            mkdir -p "$dest"
+            git -C "$dest" init -q
+            git -C "$dest" -c credential.helper= -c http.extraHeader= fetch --no-tags --depth=1 "https://github.com/atto-lang/$repo.git" "$head"
+            test "$(git -C "$dest" rev-parse FETCH_HEAD)" = "$head"
+            git -C "$dest" checkout --detach FETCH_HEAD
+            test "$(git -C "$dest" write-tree)" = "$tree"
+          }
+          fetch_source atto-db 1aa9462ad53c1f601a63bdba9afdb76ee3b2bb64 6d8c60a4cf1769fd6e727cbd0b8d59c02132caf1 "$RUNNER_TEMP/db"
+          fetch_source atto-source.llvm 0f3145b96ffd78283b2ee26d20d672ab52a3ae9a 047bbabc24173ff9e2aea25ae10b579d9082b2a9 "$RUNNER_TEMP/llvm"
+          fetch_source atto-source.wasm fc6ac9fc8aefe3e498b934d76bc5f8a56b7de98f a853e29157338b85c4e7ba83be7a6789724174c6 "$RUNNER_TEMP/host"
+          cd "$RUNNER_TEMP/db"
+          test "$(git hash-object tests/guest/positive/dto-projection-scalar.atto)" = 7b185cddb6879346fa55cf5bdfbe190ff8dbb6dd
+          python3 reference/dto_scalar_shards.py tests/guest/positive/dto-projection-scalar.atto "$RUNNER_TEMP/shards"
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang llvm-dev lld
+          cd "$RUNNER_TEMP/llvm"
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DATTO_EXPECTED_SOURCE_SHA=0f3145b96ffd78283b2ee26d20d672ab52a3ae9a
+          cmake --build build --target oreslang-llvmc --parallel 2
+          export COMPILER="$PWD/build/oreslang-llvmc"
+          export COMPILER_PIN="$(sha256sum "$COMPILER" | cut -d' ' -f1)"
+          cd "$RUNNER_TEMP/host"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+          import {join} from 'node:path';
+          import {compileOresToWasm} from './scripts/compile-ores.mjs';
+          import {readAtomicRelease} from './scripts/atomic-release.mjs';
+          const root=process.env.RUNNER_TEMP;
+          mkdirSync(join(root,'trusted-wasm'));
+          const rows=readFileSync(join(root,'shards/manifest.tsv'),'utf8').trim().split('\n');
+          assert.equal(rows.length,102);
+          for(const row of rows){
+            const [name]=row.split('\t');
+            const source=join(root,'shards',name), output=join(root,name+'.wasm');
+            await compileOresToWasm({compiler:process.env.COMPILER,compilerSha256:process.env.COMPILER_PIN,source,output,environment:'browser',publication:'atomic'});
+            const release=await readAtomicRelease(output);
+            writeFileSync(join(root,'trusted-wasm',name+'.wasm'),release.wasm,{flag:'wx',mode:0o400});
+          }
+          JS
+          count=0
+          while IFS=$'\t' read -r name expected; do
+            wasm="$RUNNER_TEMP/trusted-wasm/$name.wasm"
+            aot="$RUNNER_TEMP/trusted-wasm/$name.cwasm"
+            "$builder" "$wasm" "$(sha256sum "$wasm" | cut -d' ' -f1)" "$aot" > "$RUNNER_TEMP/aot.meta"
+            pin="$(sha256sum "$aot" | cut -d' ' -f1)"
+            test "$pin" = "$(sed -n 's/^aot_sha256=//p' "$RUNNER_TEMP/aot.meta")"
+            if test "$count" -eq 0; then
+              if "$RUNNER_TEMP/default-runner" "$aot" "$pin" > "$RUNNER_TEMP/default.out" 2> "$RUNNER_TEMP/default.err"; then exit 1; fi
+              grep -q 'AOT execution is disabled unless' "$RUNNER_TEMP/default.err"
+            fi
+            actual="$(timeout 10 "$runner" "$aot" "$pin")"
+            test "$actual" = "$expected"
+            count=$((count+1))
+            echo "WASMTIME_DTO_DEVELOPMENT_GUEST $name $actual"
+          done < "$RUNNER_TEMP/shards/manifest.tsv"
+          test "$count" -eq 102
+          echo WASMTIME_DTO_DEVELOPMENT_PASS
