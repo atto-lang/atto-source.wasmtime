@@ -122,7 +122,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         local=pathlib.Path(tmp)/'local.db'; remote=pathlib.Path(tmp)/'remote.db'
         setup(local,remote)
-        for key in ('local-before','local-after','remote-before','remote-after','ack-before','ack-after','handoff','race'):
+        for key in ('local-before','local-after','remote-before','remote-after','ack-before','ack-after','handoff','race','same-worker'):
             submit(local,key,'value'); submit(local,key,'value')
         try:
             submit(local,'race','different')
@@ -145,7 +145,13 @@ def main():
             require(count(local,'outbox',key)==int(mode!='ack-after'),'outbox durability')
             require(deliver(local,remote,key)==(mode!='ack-after'),'delivery replay')
             require(count(remote,'effect',key)==1 and count(local,'outbox',key)==0,'exact effect and drain')
-        require(claim(local,'handoff',0,1),'initial owner'); restart(local,0)
+        require(claim(local,'handoff',0,1),'initial owner')
+        require(not commit(local,'handoff',1,1),'cross-worker same epoch')
+        require(claim(local,'same-worker',0,1),'same worker initial claim')
+        restart(local,0)
+        require(claim(local,'same-worker',0,2),'same worker reclaimed')
+        require(not commit(local,'same-worker',0,1),'same worker stale epoch')
+        require(commit(local,'same-worker',0,2),'same worker current epoch')
         require(claim(local,'handoff',1,1),'handoff claim')
         require(not commit(local,'handoff',0,1) and not commit(local,'handoff',0,2),'stale or wrong owner')
         require(commit(local,'handoff',1,1),'new owner commit')
@@ -160,7 +166,17 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda _:deliver(local,remote,'race'),range(16)))
         require(count(remote,'effect','race')==1 and count(local,'outbox','race')==0,'competing delivery')
-    print('PASS: six SIGKILL boundaries; 16 claim, commit, delivery contenders each; replay, identity conflict, fenced handoff; SQLite',sqlite3.sqlite_version)
+        with tx(local) as c:
+            c.execute('UPDATE worker SET gen=9223372036854775807 WHERE id=0')
+        try:
+            restart(local,0)
+        except RuntimeError as e:
+            require(str(e)=='generation exhausted',str(e))
+        else:
+            raise RuntimeError('generation wrapped')
+        with tx(local) as c:
+            require(c.execute('SELECT gen FROM worker WHERE id=0').fetchone()==(9223372036854775807,), 'generation changed at exhaustion')
+    print('PASS: six SIGKILL boundaries; 16 claim, commit, delivery contenders each; replay, identity conflict, fenced handoff, same-worker epoch, cross-worker epoch, signed generation exhaustion; SQLite',sqlite3.sqlite_version)
 
 
 if __name__=='__main__':

@@ -1,17 +1,17 @@
 name: Durable recovery transactional SQLite reference
 on:
   pull_request:
-    paths: ['verification/durable_recovery_sqlite.py', '.github/workflows/durable-recovery-sqlite.yml']
+    paths: ['verification/durable_recovery_sqlite.py', 'verification/check_durable_recovery_sqlite_mutants.py', '.github/workflows/durable-recovery-sqlite.yml']
   push:
     branches: [main]
-    paths: ['verification/durable_recovery_sqlite.py', '.github/workflows/durable-recovery-sqlite.yml']
+    paths: ['verification/durable_recovery_sqlite.py', 'verification/check_durable_recovery_sqlite_mutants.py', '.github/workflows/durable-recovery-sqlite.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   reference:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -23,7 +23,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object verification/durable_recovery_sqlite.py)" = 398586cd6772d5cf0b6f2967ac6be291b97c80df
+          test "$(git hash-object verification/durable_recovery_sqlite.py)" = bb1dfe570b7f9e5e7bd9439dc4a7e6199cb70d13
           timeout 90 python3 verification/durable_recovery_sqlite.py
           timeout 90 python3 -O verification/durable_recovery_sqlite.py
+          test "$(git hash-object verification/check_durable_recovery_sqlite_mutants.py)" = 7f9f372389bfffcb155b0dad7a1ed719a1297f97
+          timeout 180 python3 verification/check_durable_recovery_sqlite_mutants.py
+          timeout 180 python3 -O verification/check_durable_recovery_sqlite_mutants.py
           git diff --exit-code HEAD --
