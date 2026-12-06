@@ -9,7 +9,7 @@ const path = process.argv[2];
 assert.equal(process.argv.length, 3);
 const raw = readFileSync(path);
 const oid = createHash('sha1').update(`blob ${raw.length}\0`).update(raw).digest('hex');
-assert.equal(oid, '4ba3fb76490a706b7cf0064b21a6ee47380a442b');
+assert.equal(oid, 'a4d2d665ec7349259f996c500fb5acb29062f7ba');
 const src = raw.toString('utf8');
 const run = file => spawnSync(process.execPath, [file, '--self-test'], {encoding:'utf8', timeout:30000});
 const baseline = run(path);
@@ -17,6 +17,7 @@ assert.ifError(baseline.error);
 assert.equal(baseline.status, 0, baseline.stderr);
 const report = JSON.parse(baseline.stdout);
 assert.deepEqual([report.positive, report.interleavings, report.mutations], [9,3432,20]);
+assert.deepEqual([report.capacityOneAccepted, report.capacityOneRejected, report.orderedGenerationAccepted, report.orderedGenerationRejected], [2,3430,1,3431]);
 const mutants = [
   ['operation type', 'typeof e.op === "string" && ', '', 'array_operation'],
   ['claim epoch', 'e.epoch===r.epoch+1', 'true', 'stale_claim'],
