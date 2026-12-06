@@ -12,6 +12,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 0
           ref: ${{ github.sha }}
       - name: Build independent native precompiler and compiler-free development runner
         shell: bash
@@ -19,8 +20,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.sha }}"
           test -z "$(git status --porcelain)"
-          test "$(git rev-parse HEAD^)" = "d3378b056b9ea5d40aa47293136cdf49d189e704"
-          test "$(git rev-parse HEAD^^{tree})" = "6315442ba583ba7f7b08775cfe63b05d41ad08b8"
+          git merge-base --is-ancestor d3378b056b9ea5d40aa47293136cdf49d189e704 HEAD
+          test "$(git rev-parse d3378b056b9ea5d40aa47293136cdf49d189e704^{tree})" = "6315442ba583ba7f7b08775cfe63b05d41ad08b8"
+          test "$(git diff --name-only d3378b056b9ea5d40aa47293136cdf49d189e704 HEAD)" = ".github/workflows/dto-source-aot.yml"
           rustup toolchain install 1.96.0 --profile minimal
           cargo +1.96.0 build --locked --manifest-path aot-host/precompile/Cargo.toml
           cargo +1.96.0 build --locked --manifest-path aot-host/run/Cargo.toml
