@@ -1,10 +1,10 @@
 name: Wasmtime queue fault drain and issuer race
 on:
   pull_request:
-    paths: ['aot-host/run/src/durable_lock_queues.rs','formal/QueueFaultDrain.smt2','.github/workflows/queue-fault-drain.yml']
+    paths: ['aot-host/run/src/durable_lock_queues.rs','formal/QueueFaultDrain.smt2', 'formal/QueueIssuerAtomic.smt2','.github/workflows/queue-fault-drain.yml']
   push:
     branches: [main]
-    paths: ['aot-host/run/src/durable_lock_queues.rs','formal/QueueFaultDrain.smt2','.github/workflows/queue-fault-drain.yml']
+    paths: ['aot-host/run/src/durable_lock_queues.rs','formal/QueueFaultDrain.smt2', 'formal/QueueIssuerAtomic.smt2','.github/workflows/queue-fault-drain.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,5 +40,10 @@ jobs:
           test ! -s "$RUNNER_TEMP/proof.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/proof.out"
           cat "$RUNNER_TEMP/proof.out"
+          test "$(git hash-object --no-filters 'formal/QueueIssuerAtomic.smt2')" = fdc297d4048bde3b7f37c221c31e6bd7f44c5e5f
+          timeout 30 z3 -smt2 'formal/QueueIssuerAtomic.smt2' > "$RUNNER_TEMP/issuer.out" 2> "$RUNNER_TEMP/issuer.err"
+          test ! -s "$RUNNER_TEMP/issuer.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/issuer.out"
+          cat "$RUNNER_TEMP/issuer.out"
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
