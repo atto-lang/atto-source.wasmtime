@@ -1,0 +1,44 @@
+name: Wasmtime queue fault drain and issuer race
+on:
+  pull_request:
+    paths: ['aot-host/run/src/durable_lock_queues.rs','formal/QueueFaultDrain.smt2','.github/workflows/queue-fault-drain.yml']
+  push:
+    branches: [main]
+    paths: ['aot-host/run/src/durable_lock_queues.rs','formal/QueueFaultDrain.smt2','.github/workflows/queue-fault-drain.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source and checked Rust host tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters 'aot-host/run/src/durable_lock_queues.rs')" = "$(git rev-parse HEAD:aot-host/run/src/durable_lock_queues.rs)"
+          rustup toolchain install 1.96.0 --profile minimal
+          for opt in 0 3; do
+            rustc +1.96.0 --edition=2021 --test -D warnings -C opt-level="$opt" -C overflow-checks=yes 'aot-host/run/src/durable_lock_queues.rs' -o "$RUNNER_TEMP/queue-$opt"
+            timeout 120 "$RUNNER_TEMP/queue-$opt" --nocapture | tee "$RUNNER_TEMP/queue-$opt.log"
+            grep -Fx 'QUEUE_ISSUER_RACE_PASS rounds=16 attempts=4096 issued=2032 denied=2064' "$RUNNER_TEMP/queue-$opt.log"
+            grep -Fx 'QUEUE_FAULT_DRAIN_PASS cases=64 foreign_denied=128' "$RUNNER_TEMP/queue-$opt.log"
+          done
+      - name: Execute exact SMT model and controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+          test "$(git hash-object --no-filters 'formal/QueueFaultDrain.smt2')" = 7466094a0312819c8717aea4270608940853f4e9
+          timeout 30 z3 -smt2 'formal/QueueFaultDrain.smt2' > "$RUNNER_TEMP/proof.out" 2> "$RUNNER_TEMP/proof.err"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/proof.out"
+          cat "$RUNNER_TEMP/proof.out"
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
