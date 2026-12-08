@@ -63,7 +63,7 @@ test("all post-admission execution errors reach Store retirement", () => {
     assert.ok(position > prior, "missing or misordered fallible step: " + stage);
     prior = position;
   }
-  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
+  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*tenant\.phase = Phase::Quiescing;\s*if tenant\.durable\.seal_after_fault\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
 });

@@ -217,12 +217,15 @@ impl TenantRegistry {
             Ok(output)
         })();
 
-        // Always retire a compartment after a failed invocation, whether
-        // Wasmtime reports a trap, fuel setup error, or an ABI lookup error.
-        // Retain the old identity in the external handle to fence reopening
-        // a tenant with the same string ID after this Store is destroyed.
+        // Seal every failed invocation, including ABI/setup errors. An
+        // empty queue permits immediate Store destruction. Nonempty queues
+        // retain their compartment and authority until exact host cleanup;
+        // a trap is not proof that a claimed external operation has ended.
         if outcome.is_err() {
-            self.tenants.remove(&handle.id);
+            tenant.phase = Phase::Quiescing;
+            if tenant.durable.seal_after_fault() {
+                self.tenants.remove(&handle.id);
+            }
         }
         outcome
     }
