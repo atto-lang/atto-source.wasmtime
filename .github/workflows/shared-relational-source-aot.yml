@@ -1,0 +1,57 @@
+name: Shared relational Wasmtime development AOT
+on:
+  pull_request:
+    paths:
+      - 'aot-host/**'
+      - 'tests/fixtures/shared-relational-v1/**'
+      - 'tests/shared-relational-source-aot.mjs'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/shared-relational-source-aot.yml'
+permissions:
+  contents: read
+jobs:
+  native-development-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+      COMPILER_HEAD: 520acbd9d17067456a1cba768f4de6531f94b63b
+      COMPILER_TREE: dbd835fb89dc7a3b91f183511f254cd0e45c6007
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build exact public source compiler without credentials
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='HOST_HEAD_TREE %H %T'
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/rel-compiler"
+          git -C "$RUNNER_TEMP/rel-compiler" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git "$COMPILER_HEAD"
+          git -C "$RUNNER_TEMP/rel-compiler" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/rel-compiler" rev-parse HEAD)" = "$COMPILER_HEAD"
+          test "$(git -C "$RUNNER_TEMP/rel-compiler" rev-parse 'HEAD^{tree}')" = "$COMPILER_TREE"
+          rustup toolchain install 1.96.0 --profile minimal
+          rustc +1.96.0 --version
+          cargo +1.96.0 build --locked --manifest-path "$RUNNER_TEMP/rel-compiler/Cargo.toml" --bin attoc
+          sha256sum "$RUNNER_TEMP/rel-compiler/target/debug/attoc"
+      - name: Build separate native AOT precompiler and compiler-free runners
+        run: |
+          set -euo pipefail
+          cargo +1.96.0 build --locked --manifest-path aot-host/precompile/Cargo.toml --bin oreslang-aot-build
+          cargo +1.96.0 build --locked --manifest-path aot-host/run/Cargo.toml
+          cp aot-host/run/target/debug/oreslang-aot-run "$RUNNER_TEMP/default-denied"
+          cargo +1.96.0 tree --locked --manifest-path aot-host/run/Cargo.toml --features insecure-dev-caller-pin > "$RUNNER_TEMP/runtime-tree.txt"
+          if grep -E 'wasmtime(-internal)?-(cranelift|winch)' "$RUNNER_TEMP/runtime-tree.txt"; then exit 1; fi
+          cargo +1.96.0 build --locked --manifest-path aot-host/run/Cargo.toml --features insecure-dev-caller-pin
+          cargo +1.96.0 build --locked --release --manifest-path aot-host/run/Cargo.toml --features insecure-dev-caller-pin --config profile.release.debug-assertions=true
+      - name: Execute locally precompiled exact-source guests and preserve production denial
+        run: |
+          set -euo pipefail
+          node tests/shared-relational-source-aot.mjs "$RUNNER_TEMP/rel-compiler/target/debug/attoc" aot-host/precompile/target/debug/oreslang-aot-build "$RUNNER_TEMP/default-denied" aot-host/run/target/debug/oreslang-aot-run aot-host/run/target/release/oreslang-aot-run
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
