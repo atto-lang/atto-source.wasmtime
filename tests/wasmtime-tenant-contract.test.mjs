@@ -130,3 +130,14 @@ test("native AOT smoke uses real nonterminating Wasm guest and contains out-of-f
   assert.match(smoke, /--tenant-fuel-starvation-smoke/);
   assert.match(smoke, /fuel smoke accepted an incorrect AOT digest/);
 });
+
+test("trusted host queue recovery preserves fault obligations", () => {
+  for (const name of ["enqueue_host_work", "claim_host_work", "finish_host_work", "cancel_host_head", "cancel_host_waiter"]) {
+    assert.match(tenant, new RegExp("pub\\(crate\\) fn " + name));
+  }
+  assert.match(tenant, /tenant\.durable\.seal_after_fault\(\)/);
+  assert.match(main, /registry\.finish_host_work\(&fresh_b,foreign\)\.is_ok\(\)/);
+  assert.match(main, /registry\.finish_host_work\(&fresh_b,head\)\?!=Some\(waiter\)/);
+  assert.match(main, /wasmtime_fault_queue_cleanup=ok/);
+  assert.match(smoke, /wasmtime_fault_queue_cleanup=ok/);
+});

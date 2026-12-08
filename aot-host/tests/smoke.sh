@@ -254,7 +254,132 @@ clang --target=wasm32 -x ir -Oz -nostdlib -Wl,--no-entry -Wl,--export=main \
 tenant_pin="$(sed -n 's/^aot_sha256=//p' "$tmp/tenant-counter.meta")"
 [[ "$tenant_pin" =~ ^[0-9a-f]{64}$ ]] || { echo "missing tenant AOT digest" >&2; exit 1; }
 tenant_result="$("$runner" --tenant-isolation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
-if [[ "$tenant_result" != "wasmtime_tenant_store_isolation=ok" ]]; then
+if [[ "$tenant_result" != 
+  echo "Wasmtime tenant-store isolation failed: $tenant_result" >&2
+  exit 1
+fi
+# Unlike an individual Wasmtime out-of-fuel call, this compiled-guest test
+# makes repeated successful calls and proves the logical budget is conserved.
+conserve_result="$("$runner" --tenant-fuel-conservation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
+if [[ "$conserve_result" != "wasmtime_tenant_fuel_conservation=ok" ]]; then
+  echo "Wasmtime tenant lifetime fuel conservation failed: $conserve_result" >&2
+  exit 1
+fi
+if "$runner" --tenant-isolation-smoke "$tmp/tenant-counter.cwasm" "$(printf '0%.0s' {1..64})" > /dev/null 2>&1; then
+  echo "tenant smoke bypassed AOT digest check" >&2
+  exit 1
+fi
+
+
+# Real guest-memory-growth trap regression: the declared private memory is
+# 1..2 pages. On turn 4 the guest requests one additional page: standard Wasm
+# ALLOWS this growth. Only the native test-only Store cap of 1 page denies it.
+# This isolates the host limiter, not a wasm module maximum. That refusal
+# must trap, revoke only the offender, and preserve healthy tenant progress.
+cat > "$tmp/tenant-memory-growth.c" <<'C'
+typedef unsigned long long u64;
+static volatile u64 counter;
+long long main(void) {
+    u64 current = ++counter;
+    if (current == 4) {
+        (void)__builtin_wasm_memory_grow(0, 1);
+    }
+    return (long long)current;
+}
+C
+clang --target=wasm32 -x c -Wno-main-return-type -O0 -nostdlib \
+  -Wl,--no-entry -Wl,--export=main -Wl,-z,stack-size=16384 \
+  -Wl,--initial-memory=65536 -Wl,--max-memory=131072 \
+  -o "$tmp/tenant-memory-growth.wasm" "$tmp/tenant-memory-growth.c"
+node --input-type=module - "$tmp/tenant-memory-growth.wasm" <<'JS'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const bytes=readFileSync(process.argv[2]);
+assert.ok(WebAssembly.validate(bytes), 'growth fixture must be valid Wasm');
+const module=new WebAssembly.Module(bytes);
+assert.deepEqual(WebAssembly.Module.imports(module), [], 'no host imports');
+assert.deepEqual(WebAssembly.Module.exports(module).map(({name,kind})=>[name,kind]).sort(),
+  [['main','function'],['memory','memory']].sort());
+const guest=new WebAssembly.Instance(module);
+assert.equal(guest.exports.memory.buffer.byteLength,65536,
+  'guest must begin at one Wasm page');
+assert.deepEqual([guest.exports.main(), guest.exports.main(),
+  guest.exports.main(), guest.exports.main()], [1n,2n,3n,4n],
+  'normal Wasm must succeed at permitted memory.grow and continue');
+assert.equal(guest.exports.memory.buffer.byteLength,131072,
+  'standard Wasm must have really grown one page');
+console.log('node_standard_wasm_growth_succeeds_under_module_max=ok');
+JS
+"$builder" "$tmp/tenant-memory-growth.wasm" \
+  "$(sha256sum "$tmp/tenant-memory-growth.wasm" | cut -d ' ' -f 1)" \
+  "$tmp/tenant-memory-growth.cwasm" > "$tmp/tenant-memory-growth.meta"
+growth_pin="$(sed -n 's/^aot_sha256=//p' "$tmp/tenant-memory-growth.meta")"
+[[ "$growth_pin" =~ ^[0-9a-f]{64}$ ]] || { echo "missing growth AOT digest" >&2; exit 1; }
+growth_result="$("$runner" --tenant-memory-growth-smoke "$tmp/tenant-memory-growth.cwasm" "$growth_pin")"
+if [[ "$growth_result" != "wasmtime_tenant_memory_growth_trap=ok" ]]; then
+  echo "Wasmtime denied memory growth failed to trap/retire one tenant: $growth_result" >&2
+  exit 1
+fi
+if "$runner" --tenant-memory-growth-smoke "$tmp/tenant-memory-growth.cwasm" \
+   "$(printf '0%.0s' {1..64})" > /dev/null 2>&1; then
+  echo "growth smoke accepted incorrect AOT digest" >&2
+  exit 1
+fi
+
+# A real nonterminating Wasm guest, rather than a host-only ResourceLimiter
+# invocation. A per-Store fuel budget must interrupt the third turn while a
+# healthy tenant survives with independent guest mutable memory. The test
+# requires the Wasmtime out-of-fuel cause, not an arbitrary trap or timeout.
+cat > "$tmp/tenant-fuel-starvation.c" <<'C'
+typedef unsigned long long u64;
+static volatile u64 counter;
+long long main(void) {
+    u64 current = ++counter;
+    if (current == 3) {
+        volatile u64 busy = 0;
+        for (;;) {
+            ++busy;
+        }
+    }
+    return (long long)current;
+}
+C
+clang --target=wasm32 -x c -Wno-main-return-type -O0 -nostdlib \
+  -Wl,--no-entry -Wl,--export=main -Wl,-z,stack-size=16384 \
+  -Wl,--initial-memory=65536 -Wl,--max-memory=131072 \
+  -o "$tmp/tenant-fuel-starvation.wasm" "$tmp/tenant-fuel-starvation.c"
+node --input-type=module - "$tmp/tenant-fuel-starvation.wasm" <<'JS'
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+const wasm=readFileSync(process.argv[2]);
+assert.ok(WebAssembly.validate(wasm), 'spinning fixture must be valid Wasm');
+const module=new WebAssembly.Module(wasm);
+assert.deepEqual(WebAssembly.Module.imports(module), [], 'no host imports');
+assert.deepEqual(WebAssembly.Module.exports(module).map(({name,kind})=>[name,kind]).sort(),
+  [['main','function'],['memory','memory']].sort());
+const guest=new WebAssembly.Instance(module);
+assert.deepEqual([guest.exports.main(),guest.exports.main()], [1n,2n],
+  'the first two turns must complete before the endless loop');
+console.log('wasmtime_fuel_fixture_initial_turns=ok');
+JS
+"$builder" "$tmp/tenant-fuel-starvation.wasm" \
+  "$(sha256sum "$tmp/tenant-fuel-starvation.wasm" | cut -d ' ' -f 1)" \
+  "$tmp/tenant-fuel-starvation.cwasm" > "$tmp/tenant-fuel-starvation.meta"
+spin_pin="$(sed -n 's/^aot_sha256=//p' "$tmp/tenant-fuel-starvation.meta")"
+[[ "$spin_pin" =~ ^[0-9a-f]{64}$ ]] || { echo "missing fuel AOT digest" >&2; exit 1; }
+spin_result="$("$runner" --tenant-fuel-starvation-smoke "$tmp/tenant-fuel-starvation.cwasm" "$spin_pin" 1000000)"
+if [[ "$spin_result" != "wasmtime_tenant_fuel_starvation=ok" ]]; then
+  echo "Wasmtime fuel exhaustion isolation failed: $spin_result" >&2
+  exit 1
+fi
+if "$runner" --tenant-fuel-starvation-smoke "$tmp/tenant-fuel-starvation.cwasm" \
+   "$(printf '0%.0s' {1..64})" > /dev/null 2>&1; then
+  echo "fuel smoke accepted an incorrect AOT digest" >&2
+  exit 1
+fi
+
+echo 'AOT smoke: positive scalars, strict policy negatives, tenant store/memory-growth/fuel isolation and release-mode denial passed'
+wasmtime_fault_queue_cleanup=ok\nwasmtime_tenant_store_isolation=ok' ]]; then
   echo "Wasmtime tenant-store isolation failed: $tenant_result" >&2
   exit 1
 fi
