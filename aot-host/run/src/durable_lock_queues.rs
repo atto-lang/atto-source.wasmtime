@@ -209,6 +209,63 @@ mod tests {
         }
     }
     #[test]
+    fn concurrent_issuer_exhaustion_is_linearizable() {
+        use std::sync::Barrier;
+        const WORKERS: usize = 16;
+        const ATTEMPTS: usize = 16;
+        for _ in 0..16 {
+            let counter = AtomicU64::new(u64::MAX - 127);
+            let start = Barrier::new(WORKERS);
+            let mut all = std::thread::scope(|scope| {
+                let jobs: Vec<_> = (0..WORKERS).map(|_| scope.spawn(|| {
+                    start.wait();
+                    (0..ATTEMPTS).map(|_| issue_queue_identity(&counter)).collect::<Vec<_>>()
+                })).collect();
+                jobs.into_iter().flat_map(|job| job.join().unwrap()).collect::<Vec<_>>()
+            });
+            assert_eq!(all.len(), WORKERS * ATTEMPTS);
+            assert_eq!(all.iter().filter(|r| r.is_err()).count(), 129);
+            let mut issued: Vec<u64> = all.drain(..).filter_map(Result::ok).collect();
+            issued.sort_unstable();
+            assert_eq!(issued, (u64::MAX - 127..u64::MAX).collect::<Vec<_>>());
+            assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+            assert!(issue_queue_identity(&counter).is_err());
+        }
+        println!("QUEUE_ISSUER_RACE_PASS rounds=16 attempts=4096 issued=2032 denied=2064");
+    }
+
+    #[test]
+    fn fault_drain_retains_waiters_and_claimed_charges() {
+        for first in 1..=8 {
+            for second in 1..=8 {
+                let mut q = DurableLockQueues::new(1, Limits::default()).unwrap();
+                let mut foreign = DurableLockQueues::new(1, Limits::default()).unwrap();
+                let (a, _) = q.enqueue(actor(1), 7, 1, first).unwrap();
+                let (b, _) = q.enqueue(actor(2), 7, 2, second).unwrap();
+                let (fa, _) = foreign.enqueue(actor(1), 7, 1, first).unwrap();
+                let (fb, _) = foreign.enqueue(actor(2), 7, 2, second).unwrap();
+                assert_eq!(q.claim(a), Ok(true));
+                assert!(!q.seal_after_fault());
+                let before = q.snapshot();
+                assert_eq!((before.entries, before.bytes, before.running_actors), (2, first + second, 1));
+                assert!(q.finish(fa).is_err());
+                assert!(q.cancel_waiter(fb).is_err());
+                assert!(q.cancel_head(a).is_err());
+                assert!(q.claim(b).is_err());
+                assert_eq!(q.snapshot(), before);
+                assert_eq!(q.finish(a), Ok(Some(b)));
+                assert_eq!(q.snapshot().bytes, second);
+                assert!(!q.drained());
+                assert_eq!(q.cancel_head(b), Ok(None));
+                assert!(q.drained());
+                assert_eq!(q.snapshot().bytes, 0);
+                assert_eq!(foreign.snapshot().bytes, first + second);
+            }
+        }
+        println!("QUEUE_FAULT_DRAIN_PASS cases=64 foreign_denied=128");
+    }
+
+    #[test]
     fn issuer_exhaustion_is_permanent() {
         let counter=AtomicU64::new(u64::MAX-1);
         assert_eq!(issue_queue_identity(&counter),Ok(u64::MAX-1));
