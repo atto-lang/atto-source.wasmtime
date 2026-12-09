@@ -45,5 +45,32 @@ jobs:
           test ! -s "$RUNNER_TEMP/mul.err"
           printf '%s\n' unsat unsat unsat unsat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/add.log"
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/mul.log"
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          cases = {
+              "CheckedI64Reassociation.smt2": [
+                  ("omit-left-prefix", "(ite (not (fits left-prefix)) 1", "(ite false 1", 1, 1),
+                  ("omit-right-prefix", "(ite (not (fits right-prefix)) 1", "(ite false 1", 1, 1),
+                  ("omit-total-overflow", "(ite (not (fits total)) 2 0)", "0", 3, 2),
+              ],
+              "CheckedI64MulReassociation.smt2": [
+                  ("omit-left-prefix", "(ite (not (fits p)) 1", "(ite false 1", 1, 1),
+                  ("omit-right-prefix", "(ite (not (fits q)) 1", "(ite false 1", 1, 1),
+                  ("omit-total-overflow", "(ite (not (fits t)) 2 0)", "0", 4, 2),
+              ],
+          }
+          for model, mutations in cases.items():
+              source = (Path("formal") / model).read_text(encoding="utf-8")
+              for name, old, new, query, occurrences in mutations:
+                  if source.count(old) != occurrences:
+                      raise SystemExit(f"{model}/{name}: unexpected mutation anchor count")
+                  result = subprocess.run(["z3", "-in", "-smt2"], input=source.replace(old, new), check=True, capture_output=True, text=True, timeout=60)
+                  answers = result.stdout.split()
+                  if result.stderr or len(answers) != 10 or any(a not in ("sat", "unsat") for a in answers) or answers[query] != "sat":
+                      raise SystemExit(f"{model}/{name}: missing counterexample: {result.stdout!r} / {result.stderr!r}")
+                  print(f"REASSOCIATION_MUTANT_DETECTED {model}/{name} query={query + 1}")
+          print("REASSOCIATION_MUTATION_PASS mutants=6")
+          PY
           git diff --exit-code HEAD --
           echo 'ABSTRACT_I64_REASSOCIATION_ONLY 20 outcomes; NOT_BACKEND_CERTIFIED'
