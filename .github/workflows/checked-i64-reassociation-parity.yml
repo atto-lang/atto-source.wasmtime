@@ -1,10 +1,10 @@
 name: Checked i64 reassociation mathematical parity
 on:
   pull_request:
-    paths: ['formal/CheckedI64Reassociation.smt2', 'formal/CheckedI64MulReassociation.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation-parity.yml']
+    paths: ['formal/CheckedI64Reassociation.smt2', 'formal/CheckedI64MulReassociation.smt2', 'formal/checked-i32-scalar-strength-reduction.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation-parity.yml']
   push:
     branches: [main]
-    paths: ['formal/CheckedI64Reassociation.smt2', 'formal/CheckedI64MulReassociation.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation-parity.yml']
+    paths: ['formal/CheckedI64Reassociation.smt2', 'formal/CheckedI64MulReassociation.smt2', 'formal/checked-i32-scalar-strength-reduction.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation-parity.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -84,5 +84,10 @@ jobs:
                   print(f"REASSOCIATION_MUTANT_DETECTED {model}/{name} query={query + 1}")
           print("REASSOCIATION_MUTATION_PASS mutants=6")
           PY
+          test "$(git hash-object formal/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
+          timeout 60s z3 formal/checked-i32-scalar-strength-reduction.smt2 > "$RUNNER_TEMP/i32-shift.log" 2> "$RUNNER_TEMP/i32-shift.err"
+          test ! -s "$RUNNER_TEMP/i32-shift.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/i32-shift.log"
+          echo 'ABSTRACT_I32_STRENGTH_REDUCTION_ONLY 33 outcomes; NOT_BACKEND_CERTIFIED'
           git diff --exit-code HEAD --
           echo 'ABSTRACT_I64_REASSOCIATION_ONLY 20 outcomes; NOT_BACKEND_CERTIFIED'
