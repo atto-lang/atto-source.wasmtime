@@ -394,8 +394,9 @@ impl TenantRegistry {
     // This token pins lifetime in the registry; it conveys no Store access.
     // The owner must keep the registry alive until all operations complete.
     pub(crate) fn enqueue_host_work(&mut self, handle: &TenantHandle, actor: ActorKey, lock: u64, operation: u64, bytes: usize) -> Result<(Ticket, bool), Failure> {
+        if !self.accepting { return Err("tenant registry admission closed".into()); }
         let tenant = self.checked_mut(handle)?;
-        if !self.accepting || tenant.phase != Phase::Running { return Err("tenant work admission closed".into()); }
+        if tenant.phase != Phase::Running { return Err("tenant work admission closed".into()); }
         Ok(tenant.durable.enqueue(actor, lock, operation, bytes)?)
     }
     pub(crate) fn claim_host_work(&mut self, handle: &TenantHandle, ticket: Ticket) -> Result<bool, Failure> {
