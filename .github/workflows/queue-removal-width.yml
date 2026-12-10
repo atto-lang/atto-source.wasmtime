@@ -1,0 +1,36 @@
+name: Queue removal machine-width accounting
+on:
+  pull_request:
+    paths: ['formal/QueueRemovalWidth.smt2','aot-host/run/src/durable_lock_queues.rs','.github/workflows/queue-removal-width.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact model and native queue qualification
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/QueueRemovalWidth.smt2)" = 255d007c62bc5e14267f5432bc9c246355cfaac7
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60 z3 -smt2 formal/QueueRemovalWidth.smt2 > "$RUNNER_TEMP/result" 2> "$RUNNER_TEMP/err"
+          test ! -s "$RUNNER_TEMP/err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/result"
+          cat "$RUNNER_TEMP/result"
+          rustup toolchain install 1.96.0 --profile minimal
+          for opt in 0 3; do
+            rustc +1.96.0 --edition=2021 --test -D warnings -C opt-level="$opt" -C overflow-checks=yes aot-host/run/src/durable_lock_queues.rs -o "$RUNNER_TEMP/queue-$opt"
+            timeout 120 "$RUNNER_TEMP/queue-$opt" --nocapture
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
