@@ -1,0 +1,36 @@
+name: CBC Wasmtime development engine parity
+on:
+  pull_request:
+    paths:
+      - 'aot-host/tests/cbc-tree-wasm-v1.c'
+      - 'aot-host/precompile/tests/cbc_tree_parity.rs'
+      - 'aot-host/precompile/Cargo.toml'
+      - 'aot-host/precompile/Cargo.lock'
+      - '.github/workflows/cbc-wasmtime-host-parity.yml'
+permissions:
+  contents: read
+jobs:
+  engine-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile identical corpus and execute Wasmtime development engine
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object aot-host/tests/cbc-tree-wasm-v1.c)" = 4b281c2c701456f21f33fe9e904c592f17920eda
+          rustup toolchain install 1.96.0 --profile minimal
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld
+          clang --version
+          for opt in 0 3; do
+            clang --target=wasm32 -std=c17 -Wall -Wextra -Werror -ffreestanding -fno-builtin -nostdlib -O"$opt" -Wl,--no-entry -Wl,--export=boundary -Wl,--export=run -Wl,--export=cell aot-host/tests/cbc-tree-wasm-v1.c -o "$RUNNER_TEMP/probe.wasm"
+            CBC_TEST_WASM="$RUNNER_TEMP/probe.wasm" cargo +1.96.0 test --locked --release --manifest-path aot-host/precompile/Cargo.toml --test cbc_tree_parity -- --ignored --nocapture
+          done
+          git diff --exit-code HEAD --
