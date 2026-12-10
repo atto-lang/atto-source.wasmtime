@@ -166,6 +166,16 @@ mod tests {
     }
 
     #[test]
+    fn invalid_full_width_balance_cannot_be_recovered_by_dispatch() {
+        let mut remaining = u64::MAX;
+        for requested in [1, 128, MAX_FUEL, 1, MAX_FUEL] {
+            assert!(admitted_call_fuel(remaining, requested).is_err());
+            assert!(debit_used_fuel(&mut remaining, requested, requested / 2).is_err());
+            assert_eq!(remaining, u64::MAX);
+        }
+    }
+
+    #[test]
     fn debit_sequence_preserves_total_and_isolates_neighbor() {
         // Cross-backend contract: hard fuel persists across dispatch boundaries.
         for initial in [1, 2, 127, 128, 129, MAX_FUEL] {

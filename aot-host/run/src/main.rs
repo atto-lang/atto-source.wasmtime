@@ -264,7 +264,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
    return Err("completion receipt smoke leaked tenant Stores".into());
   }
   registry.verify_fault_retains_durable_debt(fuel)?;
-  eprintln!("wasmtime_tenant_fault_retains_durable_debt=ok");
+  println!("wasmtime_tenant_fault_retains_durable_debt=ok");
   registry.verify_dual_obligation_lifecycle(fuel)?;
   registry.verify_broker_retirement_races(fuel)?;
   registry.verify_registry_shutdown(fuel)?;

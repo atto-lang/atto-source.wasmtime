@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'formal/tenant-fuel.smt2'
+      - 'formal/tenant-fuel-legacy-reference.smt2'
       - 'formal/tenant-lifecycle.smt2'
       - 'formal/tenant-durable-retirement.smt2'
       - 'formal/durable-queue-reference.mjs'
@@ -54,6 +55,13 @@ jobs:
           printf '%s\n' "$actual"
           expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat)"
           test "$actual" = "$expected"
+      - name: Replay historical full-width reference without weakening current bounds
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/tenant-fuel-legacy-reference.smt2)" = a5fd23e6693e50cc2d668686c2a794a2219b0063
+          actual="$(timeout 60 z3 -smt2 formal/tenant-fuel-legacy-reference.smt2)"
+          printf '%s\n' "$actual"
+          test "$actual" = "$(printf '%s\n' unsat unsat unsat unsat unsat sat sat sat)"
       - name: Verify invocation settlement reference obligations
         run: |
           set -euo pipefail

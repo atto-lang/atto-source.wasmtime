@@ -128,4 +128,6 @@ jobs:
       - name: Install LLVM wasm32 linker
         run: sudo apt-get update && sudo apt-get install -y clang lld
       - name: Run strict AOT scalar smoke and tamper rejection
-        run: bash aot-host/tests/smoke.sh
+        run: |
+          bash -n aot-host/tests/smoke.sh
+          bash aot-host/tests/smoke.sh

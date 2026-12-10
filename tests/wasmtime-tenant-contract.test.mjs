@@ -162,3 +162,14 @@ test("combined drain and registry drop distinguish admission from ownership", ()
   assert.match(tenant, /queue-first settlement released live external ownership/);
   assert.match(tenant, /external-first settlement released live queue ownership/);
 });
+
+// Keep the stronger physical broker, checkpoint and explicit shutdown behavior.
+test("physical ownership remains part of both drain and fail-stop", () => {
+  assert.match(tenant, /fn ownership_drained\(&self\) -> bool \{\s*#\[cfg\(unix\)\]\s*if self\.pending_read\.is_some\(\) \{ return false; \}/);
+  assert.match(tenant, /fn has_ownership_debt\(&self\) -> bool \{\s*#\[cfg\(unix\)\]\s*if self\.pending_read\.is_some\(\) \{ return true; \}/);
+  assert.match(tenant, /self\.begin_registry_shutdown\(\);/);
+  assert.match(tenant, /checkpoint\(5\)\?;/);
+  assert.match(main, /registry\.verify_broker_retirement_races\(fuel\)\?/);
+  assert.match(main, /physical_registry\.verify_physical_completion_poll\(fuel\)\?/);
+  assert.match(main, /cancel_registry\.verify_socket_cancel_budget\(fuel\)\?/);
+});

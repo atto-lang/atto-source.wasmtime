@@ -246,6 +246,7 @@ impl TenantRegistry {
     // Trusted synchronous broker only. A ticket does not prove external completion.
     pub(crate) fn enqueue_host_work(&mut self, handle: &TenantHandle, actor: ActorKey,
         lock: u64, operation: u64, bytes: usize) -> Result<(Ticket, bool), Failure> {
+        if !self.accepting { return Err("tenant registry admission closed".into()); }
         let tenant = self.checked_mut(handle)?;
         if tenant.phase != Phase::Running { return Err("tenant is quiescing".into()); }
         Ok(tenant.durable.enqueue(actor, lock, operation, bytes)?)
