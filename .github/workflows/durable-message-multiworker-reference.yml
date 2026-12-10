@@ -1,0 +1,38 @@
+name: Durable message multiworker reference
+on:
+  pull_request:
+    paths: ['formal/durable-message-multiworker-reference.mjs', 'formal/DurableMultiworkerInduction.smt2', 'formal/replay_multiworker_induction.sh', '.github/workflows/durable-message-multiworker-reference.yml']
+  push:
+    branches: [main]
+    paths: ['formal/durable-message-multiworker-reference.mjs', 'formal/DurableMultiworkerInduction.smt2', 'formal/replay_multiworker_induction.sh', '.github/workflows/durable-message-multiworker-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Execute finite reference and conditional rank checks
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/durable-message-multiworker-reference.mjs)" = 3b6ae3e592fdf0aebe95752b406ad43cc1da3e04
+          test -z "$(git status --porcelain --untracked-files=all)"
+          timeout 30 node formal/durable-message-multiworker-reference.mjs > "$RUNNER_TEMP/multiworker.json"
+          cat "$RUNNER_TEMP/multiworker.json"
+          timeout 30 node --jitless formal/durable-message-multiworker-reference.mjs | diff "$RUNNER_TEMP/multiworker.json" -
+          test "$(git hash-object --no-filters formal/replay_multiworker_induction.sh)" = "$(git rev-parse HEAD:formal/replay_multiworker_induction.sh)"
+          bash -n formal/replay_multiworker_induction.sh
+          timeout 180s bash formal/replay_multiworker_induction.sh | tee "$RUNNER_TEMP/multiworker-proof.log"
+          grep -Fx 'MULTIWORKER_INDUCTION_PASS baseline=14 mutants=7 statuses=112 ABSTRACT_ONLY' "$RUNNER_TEMP/multiworker-proof.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

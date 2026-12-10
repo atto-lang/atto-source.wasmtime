@@ -1,0 +1,34 @@
+name: Durable refund identity product reference
+on:
+  pull_request:
+    paths: ['formal/RefundDurableReceipt.smt2','formal/RefundTwoTicketIsolation.smt2','formal/replay_refund_product.sh','.github/workflows/refund-product-reference.yml']
+  push:
+    branches: [main]
+    paths: ['formal/RefundDurableReceipt.smt2','formal/RefundTwoTicketIsolation.smt2','formal/replay_refund_product.sh','.github/workflows/refund-product-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Execute exact refund models and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters formal/replay_refund_product.sh)" = "$(git rev-parse HEAD:formal/replay_refund_product.sh)"
+          z3 --version
+          bash -n formal/replay_refund_product.sh
+          timeout 240s bash formal/replay_refund_product.sh | tee "$RUNNER_TEMP/refund-product.log"
+          grep -Fx 'REFUND_PRODUCT_PASS baseline=23 mutants=9 statuses=127 ABSTRACT_ONLY' "$RUNNER_TEMP/refund-product.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
