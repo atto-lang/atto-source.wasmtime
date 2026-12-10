@@ -282,4 +282,55 @@ mod tests {
         assert_eq!((seen.len(), edges, denied, blocked, accepted),
             (88, 1496, 1170, 10, 316));
     }
+
+    #[test]
+    fn repeated_operation_ids_cannot_resurrect_retired_tickets() {
+        let limits = Limits { max_locks: 2, max_entries: 2, max_per_lock: 2, max_bytes: 8 };
+        let mut queue = DurableLockQueues::new(19, limits).unwrap();
+        let mut retired = Vec::new();
+        for round in 0..64 {
+            let owner = ActorKey::host_issued(1, 1).unwrap();
+            let (live, head) = queue.enqueue(owner, 7, 1, 8).unwrap();
+            assert!(head);
+            let snapshot = queue.snapshot();
+            assert_eq!(snapshot.entries, 1);
+            assert_eq!(snapshot.bytes, 8);
+            assert!(queue.enqueue(owner, 7, 1, 1).is_err());
+            assert!(queue.enqueue(owner, 8, 2, 1).is_err());
+            assert_eq!(queue.snapshot(), snapshot);
+            for &old in &retired {
+                assert!(queue.claim(old).is_err());
+                assert!(queue.finish(old).is_err());
+                assert!(queue.cancel_head(old).is_err());
+                assert!(queue.cancel_waiter(old).is_err());
+            }
+            assert_eq!(queue.snapshot(), snapshot);
+            if round % 2 == 0 {
+                assert_eq!(queue.claim(live), Ok(true));
+                assert_eq!(queue.finish(live), Ok(None));
+            } else {
+                assert_eq!(queue.cancel_head(live), Ok(None));
+            }
+            retired.push(live);
+            assert_eq!(queue.snapshot().entries, 0);
+            assert_eq!(queue.snapshot().bytes, 0);
+            assert_eq!(queue.snapshot().running_actors, 0);
+        }
+        queue.quiesce();
+        assert!(queue.drained());
+        let mut fresh = DurableLockQueues::new(20, limits).unwrap();
+        let (live, _) = fresh.enqueue(actor(1), 7, 1, 8).unwrap();
+        let before = fresh.snapshot();
+        for old in retired {
+            assert!(fresh.claim(old).is_err());
+            assert!(fresh.finish(old).is_err());
+            assert!(fresh.cancel_head(old).is_err());
+            assert!(fresh.cancel_waiter(old).is_err());
+        }
+        assert_eq!(fresh.snapshot(), before);
+        assert_eq!(fresh.claim(live), Ok(true));
+        assert_eq!(fresh.finish(live), Ok(None));
+        fresh.quiesce();
+        assert!(fresh.drained());
+    }
 }
