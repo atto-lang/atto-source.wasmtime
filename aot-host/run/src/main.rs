@@ -181,6 +181,8 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   if registry.active_tenants()!=0 {
    return Err("fuel starvation smoke leaked tenant Stores".into());
   }
+  registry.verify_fault_retains_durable_debt(fuel)?;
+  println!("wasmtime_tenant_fault_retains_durable_debt=ok");
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }

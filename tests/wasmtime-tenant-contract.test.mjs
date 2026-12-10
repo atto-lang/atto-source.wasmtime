@@ -63,7 +63,7 @@ test("all post-admission execution errors reach Store retirement", () => {
     assert.ok(position > prior, "missing or misordered fallible step: " + stage);
     prior = position;
   }
-  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
+  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*tenant\.durable\.quiesce\(\);\s*tenant\.phase = Phase::Quiescing;\s*if tenant\.durable\.drained\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\);\s*\}\s*\}\s*outcome/);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
 });
@@ -129,4 +129,13 @@ test("native AOT smoke uses real nonterminating Wasm guest and contains out-of-f
   assert.match(smoke, /wasmtime_fuel_fixture_initial_turns=ok/);
   assert.match(smoke, /--tenant-fuel-starvation-smoke/);
   assert.match(smoke, /fuel smoke accepted an incorrect AOT digest/);
+});
+
+
+test("native fuel fault smoke retains claimed and queued durable debt", () => {
+  assert.match(main, /registry\.verify_fault_retains_durable_debt\(fuel\)\?/);
+  assert.match(main, /wasmtime_tenant_fault_retains_durable_debt=ok/);
+  assert.match(tenant, /queue\.finish\(running\)\? != Some\(waiting\)/);
+  assert.match(tenant, /self\.destroy\(&handle\)\.is_ok\(\) \|\| self\.invoke\(&peer, fuel\)\? != 2/);
+  assert.match(tenant, /queue\.claim\(running\)\.is_ok\(\) \|\| queue\.finish\(running\)\.is_ok\(\)/);
 });
