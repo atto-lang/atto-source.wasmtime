@@ -73,6 +73,7 @@ impl DurableLockQueues {
         if self.operations.contains(&operation_id) { return Err("duplicate pending operation"); }
         let existing = self.lanes.get(&lock_id);
         if self.entries >= self.limits.max_entries ||
+           self.bytes > self.limits.max_bytes ||
            bytes > self.limits.max_bytes - self.bytes ||
            (existing.is_none() && self.lanes.len() >= self.limits.max_locks) ||
            existing.is_some_and(|lane| lane.len() >= self.limits.max_per_lock) {
@@ -106,6 +107,15 @@ impl DurableLockQueues {
             .front_mut().ok_or("missing head")?.claimed = true;
         Ok(true)
     }
+    // Authenticate accounting before any removal or actor-lease release.
+    // Corrupt bookkeeping is not an ordinary cancellation or successful drain.
+    fn validate_removal(&self, entry: &Entry) -> Result<(), &'static str> {
+        if self.entries == 0 || self.bytes < entry.bytes ||
+            !self.operations.contains(&entry.ticket.operation_id) {
+            return Err("inconsistent queue accounting");
+        }
+        Ok(())
+    }
     fn remove_head(&mut self, t: Ticket) -> Option<Ticket> {
         let lane = self.lanes.get_mut(&t.lock_id).expect("validated head");
         let popped = lane.pop_front().expect("validated entry");
@@ -117,19 +127,27 @@ impl DurableLockQueues {
         next
     }
     pub(crate) fn finish(&mut self,t:Ticket)->Result<Option<Ticket>, &'static str>{
-        if !self.head(t)?.claimed { return Err("unclaimed finish"); }
+        let entry = self.head(t)?;
+        if !entry.claimed { return Err("unclaimed finish"); }
+        self.validate_removal(entry)?;
         if !self.running.remove(&t.actor) { return Err("not running"); }
         Ok(self.remove_head(t))
     }
     pub(crate) fn cancel_head(&mut self,t:Ticket)->Result<Option<Ticket>, &'static str>{
-        if self.head(t)?.claimed { return Err("running head cannot cancel"); }
+        let entry = self.head(t)?;
+        if entry.claimed { return Err("running head cannot cancel"); }
+        self.validate_removal(entry)?;
         Ok(self.remove_head(t))
     }
     pub(crate) fn cancel_waiter(&mut self,t:Ticket)->Result<(), &'static str>{
         if t.queue_identity != self.queue_identity || t.generation != self.generation { return Err("foreign ticket"); }
-        let lane=self.lanes.get_mut(&t.lock_id).ok_or("unknown lane")?;
+        let lane=self.lanes.get(&t.lock_id).ok_or("unknown lane")?;
         let position=lane.iter().position(|entry|entry.ticket==t).ok_or("unknown ticket")?;
         if position==0 { return Err("head is not a waiter"); }
+        let entry=lane.get(position).ok_or("missing waiter")?;
+        if entry.claimed { return Err("claimed waiter"); }
+        self.validate_removal(entry)?;
+        let lane=self.lanes.get_mut(&t.lock_id).ok_or("unknown lane")?;
         let popped=lane.remove(position).ok_or("missing waiter")?;
         self.operations.remove(&popped.ticket.operation_id);
         self.entries-=1;
@@ -482,5 +500,177 @@ mod tests {
         assert_eq!(fresh.finish(live), Ok(None));
         fresh.quiesce();
         assert!(fresh.drained());
+    }
+
+    #[test]
+    fn equal_generation_independent_queues_reject_every_foreign_operation() {
+        let mut a = DurableLockQueues::new(1, Limits::default()).unwrap();
+        let mut b = DurableLockQueues::new(1, Limits::default()).unwrap();
+        let (ah, _) = a.enqueue(actor(1), 7, 1, 2).unwrap();
+        let (aw, _) = a.enqueue(actor(2), 7, 2, 3).unwrap();
+        let (bh, _) = b.enqueue(actor(1), 7, 1, 2).unwrap();
+        let (bw, _) = b.enqueue(actor(2), 7, 2, 3).unwrap();
+        assert_ne!(ah, bh);
+        assert_ne!(aw, bw);
+        let before = b.snapshot();
+        assert!(b.claim(ah).is_err());
+        assert!(b.cancel_head(ah).is_err());
+        assert!(b.cancel_waiter(aw).is_err());
+        assert_eq!(b.snapshot(), before);
+        assert_eq!(b.claim(bh), Ok(true));
+        let claimed = b.snapshot();
+        assert!(b.finish(ah).is_err());
+        assert_eq!(b.snapshot(), claimed);
+        assert_eq!(b.finish(bh), Ok(Some(bw)));
+        assert_eq!(b.cancel_head(bw), Ok(None));
+        assert_eq!(a.cancel_waiter(aw), Ok(()));
+        assert_eq!(a.cancel_head(ah), Ok(None));
+        a.quiesce(); b.quiesce();
+        assert!(a.drained() && b.drained());
+        drop(a);
+        let mut successor = DurableLockQueues::new(1, Limits::default()).unwrap();
+        let (fresh, _) = successor.enqueue(actor(1), 7, 1, 2).unwrap();
+        assert_ne!(ah, fresh);
+        assert!(successor.claim(ah).is_err());
+        assert_eq!(successor.cancel_head(fresh), Ok(None));
+    }
+
+
+    #[test]
+    fn issuer_allocator_is_atomic_and_never_wraps() {
+        let counter = AtomicU64::new(1);
+        let issued = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8).map(|_| {
+                let c = &counter;
+                scope.spawn(move || (0..256).map(|_| issue_queue_identity(c).unwrap()).collect::<Vec<_>>())
+            }).collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap()).collect::<HashSet<_>>()
+        });
+        assert_eq!(issued.len(), 2048);
+        assert_eq!(counter.load(Ordering::Relaxed), 2049);
+        let exhausted = AtomicU64::new(u64::MAX - 1);
+        assert_eq!(issue_queue_identity(&exhausted), Ok(u64::MAX - 1));
+        assert_eq!(issue_queue_identity(&exhausted), Err("queue identity exhausted"));
+        assert_eq!(exhausted.load(Ordering::Relaxed), u64::MAX);
+        let zero = AtomicU64::new(0);
+        assert!(issue_queue_identity(&zero).is_err());
+        assert_eq!(zero.load(Ordering::Relaxed), 0);
+    }
+
+
+    #[test]
+    fn concurrent_issuer_exhaustion_is_absorbing() {
+        // Local counter, never reset the process-wide identity namespace.
+        // Align with the native LLVM/Forge two-final-identities boundary test.
+        let counter = AtomicU64::new(u64::MAX - 2);
+        let ready = std::sync::Barrier::new(8);
+        let results = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8).map(|_| {
+                let (c, b) = (&counter, &ready);
+                scope.spawn(move || {
+                    b.wait();
+                    issue_queue_identity(c)
+                })
+            }).collect();
+            workers.into_iter().map(|w| w.join().unwrap()).collect::<Vec<_>>()
+        });
+        let mut successes: Vec<_> = results.iter().filter_map(|r| r.as_ref().ok().copied()).collect();
+        successes.sort_unstable();
+        assert_eq!(successes, vec![u64::MAX - 2, u64::MAX - 1]);
+        assert_eq!(results.iter().filter(|r| **r == Err("queue identity exhausted")).count(), 6);
+        for _ in 0..64 {
+            assert_eq!(issue_queue_identity(&counter), Err("queue identity exhausted"));
+            assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+        }
+    }
+
+
+    #[test]
+    fn sequence_exhaustion_and_reused_operation_are_fail_closed() {
+        let mut q = DurableLockQueues::new(5, Limits::default()).unwrap();
+        let (old, _) = q.enqueue(actor(1), 1, 1, 1).unwrap();
+        q.cancel_head(old).unwrap();
+        let (fresh, _) = q.enqueue(actor(1), 1, 1, 1).unwrap();
+        assert_ne!(old, fresh);
+        let before = q.snapshot();
+        assert!(q.claim(old).is_err());
+        assert!(q.finish(old).is_err());
+        assert!(q.cancel_head(old).is_err());
+        assert_eq!(q.snapshot(), before);
+        q.cancel_head(fresh).unwrap();
+        q.next_seq = u64::MAX - 1;
+        let (last, _) = q.enqueue(actor(1), 1, 2, 1).unwrap();
+        assert_eq!(last.sequence, u64::MAX - 1);
+        let before = q.snapshot();
+        assert!(q.enqueue(actor(1), 2, 3, 1).is_err());
+        assert_eq!(q.snapshot(), before);
+        q.cancel_head(last).unwrap();
+        q.bytes = usize::MAX;
+        let before = q.snapshot();
+        assert!(q.enqueue(actor(1), 1, 4, 1).is_err());
+        assert_eq!(q.snapshot(), before);
+    }
+
+    #[test]
+    fn drained_requires_all_ledgers_empty_and_admission_closed() {
+        let mut q = DurableLockQueues::new(3, Limits::default()).unwrap();
+        assert!(!q.drained());
+        let (head, _) = q.enqueue(actor(1), 1, 1, 2).unwrap();
+        let (waiter, _) = q.enqueue(actor(2), 1, 2, 3).unwrap();
+        assert_eq!(q.claim(head), Ok(true));
+        q.quiesce();
+        assert!(!q.drained());
+        assert!(q.enqueue(actor(3), 2, 3, 1).is_err());
+        assert!(q.cancel_head(head).is_err());
+        q.finish(head).unwrap();
+        assert!(!q.drained());
+        assert!(q.claim(waiter).is_err());
+        q.cancel_head(waiter).unwrap();
+        assert!(q.drained());
+        q.bytes = 1;
+        assert!(!q.drained());
+        q.bytes = 0;
+        q.operations.insert(99);
+        assert!(!q.drained());
+        q.operations.clear();
+        q.lanes.insert(99, VecDeque::new());
+        assert!(!q.drained());
+        q.lanes.clear();
+        q.running.insert(actor(99));
+        assert!(!q.drained());
+        q.running.clear();
+        assert!(q.drained());
+    }
+
+    #[test]
+    fn removals_validate_before_mutating_or_releasing_actor() {
+        for action in 0..3 {
+            for corrupt in 0..3 {
+                let mut q = DurableLockQueues::new(11, Limits::default()).unwrap();
+                let (head, _) = q.enqueue(actor(1), 1, 1, 2).unwrap();
+                let (waiter, _) = q.enqueue(actor(2), 1, 2, 3).unwrap();
+                let selected = if action == 2 { waiter } else { head };
+                if action == 0 { assert_eq!(q.claim(head), Ok(true)); }
+                match corrupt {
+                    0 => q.bytes = 0,
+                    1 => q.entries = 0,
+                    _ => { q.operations.remove(&selected.operation_id); }
+                }
+                let before = q.snapshot();
+                let operations = q.operations.clone();
+                let running = q.running.clone();
+                let fifo: Vec<_> = q.lanes[&1].iter().map(|e| (e.ticket, e.bytes, e.claimed)).collect();
+                let result = match action {
+                    0 => q.finish(head).map(|_| ()),
+                    1 => q.cancel_head(head).map(|_| ()),
+                    _ => q.cancel_waiter(waiter)
+                };
+                assert_eq!(result, Err("inconsistent queue accounting"));
+                assert_eq!(q.snapshot(), before);
+                assert_eq!(q.operations, operations);
+                assert_eq!(q.running, running);
+                assert_eq!(q.lanes[&1].iter().map(|e| (e.ticket,e.bytes,e.claimed)).collect::<Vec<_>>(), fifo);
+            }
+        }
     }
 }

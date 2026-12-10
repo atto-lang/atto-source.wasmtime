@@ -1,22 +1,25 @@
 name: Carrier STOP quiescence ranking
 on:
   pull_request:
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.mjs', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.mjs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/CarrierStopTraceInterval.smt2', 'verification/carrier_stop_rank_mutations.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', 'verification/carrier_stop_rank_mutations.mjs', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.mjs', 'verification/stop_exact_interval_census.mjs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   push:
     branches: [main]
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.mjs', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.mjs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/CarrierStopTraceInterval.smt2', 'verification/carrier_stop_rank_mutations.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', 'verification/carrier_stop_rank_mutations.mjs', 'verification/bounded_stop.mjs', 'verification/carrier_stop_exact_length_mutations.mjs', 'verification/stop_exact_interval_census.mjs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
       - name: Install solver
         run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
       - name: Verify conservation, ranking, and negative controls
@@ -25,12 +28,37 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git hash-object formal/CarrierStopQuiescenceRank.smt2)" = 780a90fbeaf71d6d138df4c206ff361797d2989d
           z3 -version
           timeout 60s z3 -smt2 formal/CarrierStopQuiescenceRank.smt2 > "$RUNNER_TEMP/stop-rank.log" 2> "$RUNNER_TEMP/stop-rank.err"
           test ! -s "$RUNNER_TEMP/stop-rank.err"
           cat "$RUNNER_TEMP/stop-rank.log"
           { for i in {1..10}; do echo unsat; done; for i in {1..7}; do echo sat; done; } | diff - "$RUNNER_TEMP/stop-rank.log"
+          test "$(git hash-object verification/carrier_stop_rank_mutations.rs)" = 69da05cec2e504e50a4eeebd56a4ae1fae83c5a6
+          rustc --edition=2021 -D warnings -C opt-level=0 verification/carrier_stop_rank_mutations.rs -o "$RUNNER_TEMP/stop-rank-debug"
+          "$RUNNER_TEMP/stop-rank-debug"
+          rustc --edition=2021 -D warnings -C opt-level=3 verification/carrier_stop_rank_mutations.rs -o "$RUNNER_TEMP/stop-rank-release"
+          "$RUNNER_TEMP/stop-rank-release"
+          test "$(git hash-object verification/bounded_stop.rs)" = 74b18df7b7f631b2ecc7b46f824690da9efdc346
+          rustc --edition=2021 -D warnings -C opt-level=0 verification/bounded_stop.rs -o "$RUNNER_TEMP/stop-bounded-debug"
+          "$RUNNER_TEMP/stop-bounded-debug"
+          rustc --edition=2021 -D warnings -C opt-level=3 verification/bounded_stop.rs -o "$RUNNER_TEMP/stop-bounded-release"
+          "$RUNNER_TEMP/stop-bounded-release"
+          test "$(git hash-object formal/CarrierStopExactLength.smt2)" = 02084952b8f2c4ab2fb78623ccaa054f929b5147
+          timeout 60s z3 -smt2 formal/CarrierStopExactLength.smt2 > "$RUNNER_TEMP/stop-length.log" 2> "$RUNNER_TEMP/stop-length.err"
+          test ! -s "$RUNNER_TEMP/stop-length.err"
+          cat "$RUNNER_TEMP/stop-length.log"
+          { for i in {1..6}; do echo unsat; done; for i in {1..2}; do echo sat; done; } | diff - "$RUNNER_TEMP/stop-length.log"
+          test "$(git hash-object verification/carrier_stop_exact_length_mutations.rs)" = ebc50b801ff18ecf73611c58f7e1b5507480253a
+          rustc --edition=2021 -D warnings -C opt-level=0 verification/carrier_stop_exact_length_mutations.rs -o "$RUNNER_TEMP/stop-length-debug"
+          "$RUNNER_TEMP/stop-length-debug"
+          rustc --edition=2021 -D warnings -C opt-level=3 verification/carrier_stop_exact_length_mutations.rs -o "$RUNNER_TEMP/stop-length-release"
+          "$RUNNER_TEMP/stop-length-release"
+          test "$(git hash-object formal/CarrierStopTraceInterval.smt2)" = f166af745724139190c167d17073c979c76b70f3
+          timeout 60s z3 -smt2 formal/CarrierStopTraceInterval.smt2 > "$RUNNER_TEMP/stop-interval.log" 2> "$RUNNER_TEMP/stop-interval.err"
+          test ! -s "$RUNNER_TEMP/stop-interval.err"
+          { for i in {1..5}; do echo unsat; done; for i in {1..2}; do echo sat; done; } | diff - "$RUNNER_TEMP/stop-interval.log"
           test "$(git hash-object verification/carrier_stop_rank_mutations.mjs)" = b1e705032a2c620a566eaa18154f534cd27a9f19
           node --version
           node verification/carrier_stop_rank_mutations.mjs
@@ -38,14 +66,12 @@ jobs:
           test "$(git hash-object verification/bounded_stop.mjs)" = 64fc5897aaf2b021cfc43948755525f6aff425a0
           node verification/bounded_stop.mjs
           node --jitless verification/bounded_stop.mjs
-          test "$(git hash-object formal/CarrierStopExactLength.smt2)" = 02084952b8f2c4ab2fb78623ccaa054f929b5147
-          timeout 60s z3 -smt2 formal/CarrierStopExactLength.smt2 > "$RUNNER_TEMP/stop-length.log" 2> "$RUNNER_TEMP/stop-length.err"
-          test ! -s "$RUNNER_TEMP/stop-length.err"
-          cat "$RUNNER_TEMP/stop-length.log"
-          { for i in {1..6}; do echo unsat; done; for i in {1..2}; do echo sat; done; } | diff - "$RUNNER_TEMP/stop-length.log"
           test "$(git hash-object verification/carrier_stop_exact_length_mutations.mjs)" = 90423561da5bddfed29ebaaeb68504dc95ceab52
           node --version
           node verification/carrier_stop_exact_length_mutations.mjs
           node --jitless verification/carrier_stop_exact_length_mutations.mjs
+          test "$(git hash-object verification/stop_exact_interval_census.mjs)" = 4aab34898b8c189e41712528d0bf3b25dfd00b7d
+          node verification/stop_exact_interval_census.mjs
+          node --jitless verification/stop_exact_interval_census.mjs
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
