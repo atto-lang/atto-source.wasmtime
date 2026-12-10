@@ -63,7 +63,7 @@ test("all post-admission execution errors reach Store retirement", () => {
     assert.ok(position > prior, "missing or misordered fallible step: " + stage);
     prior = position;
   }
-  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\)/);
+  assert.match(invoke, /if outcome\.is_err\(\)\s*\{\s*tenant\.durable\.quiesce\(\);\s*tenant\.phase = Phase::Quiescing;\s*if tenant\.ownership_drained\(\)\s*\{\s*self\.tenants\.remove\(&handle\.id\);\s*\}\s*\}\s*outcome/);
   assert.ok(invoke.indexOf("let outcome =") < invoke.indexOf("if outcome.is_err()"));
   assert.match(invoke, /\n        outcome\n/);
 });
@@ -129,4 +129,36 @@ test("native AOT smoke uses real nonterminating Wasm guest and contains out-of-f
   assert.match(smoke, /wasmtime_fuel_fixture_initial_turns=ok/);
   assert.match(smoke, /--tenant-fuel-starvation-smoke/);
   assert.match(smoke, /fuel smoke accepted an incorrect AOT digest/);
+});
+
+
+test("native fuel fault smoke retains claimed and queued durable debt", () => {
+  assert.match(main, /registry\.verify_fault_retains_durable_debt\(fuel\)\?/);
+  assert.match(main, /wasmtime_tenant_fault_retains_durable_debt=ok/);
+  assert.match(tenant, /queue\.finish\(running\)\? != Some\(waiting\)/);
+  assert.match(tenant, /self\.destroy\(&handle\)\.is_ok\(\) \|\| self\.invoke\(&peer, fuel\)\? != 2/);
+  assert.match(tenant, /queue\.claim\(running\)\.is_ok\(\) \|\| queue\.finish\(running\)\.is_ok\(\)/);
+});
+
+
+test("trusted host queue recovery preserves fault obligations", () => {
+  for (const name of ["enqueue_host_work", "claim_host_work", "finish_host_work", "cancel_host_head", "cancel_host_waiter"]) {
+    assert.match(tenant, new RegExp("pub\\(crate\\) fn " + name));
+  }
+  assert.match(tenant, /tenant\.durable\.quiesce\(\)/);
+  assert.match(main, /registry\.finish_host_work\(&fresh_b,foreign\)\.is_ok\(\)/);
+  assert.match(main, /registry\.finish_host_work\(&fresh_b,head\)\?!=Some\(waiter\)/);
+  assert.match(main, /wasmtime_fault_queue_cleanup=ok/);
+  assert.match(smoke, /wasmtime_fault_queue_cleanup=ok/);
+});
+
+test("combined drain and registry drop distinguish admission from ownership", () => {
+  assert.match(tenant, /self\.durable\.drained\(\) && self\.completions\.is_empty\(\)/);
+  assert.match(tenant, /!self\.durable\.ownership_empty\(\) \|\| !self\.completions\.is_empty\(\)/);
+  assert.match(tenant, /any\(\|tenant\| tenant\.has_ownership_debt\(\)\)/);
+  assert.match(tenant, /if !tenant\.ownership_drained\(\)/);
+  assert.match(tenant, /verify_fault_debt_case\(fuel, Some\(true\)\)/);
+  assert.match(tenant, /verify_fault_debt_case\(fuel, Some\(false\)\)/);
+  assert.match(tenant, /queue-first settlement released live external ownership/);
+  assert.match(tenant, /external-first settlement released live queue ownership/);
 });

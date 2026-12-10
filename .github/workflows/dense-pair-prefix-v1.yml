@@ -1,0 +1,32 @@
+name: Dense inverted pair owner parity
+on:
+  pull_request:
+    paths: ['aot-host/run/src/inverted_columns.rs','formal/dense-pair-prefix-v1.smt2','.github/workflows/dense-pair-prefix-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dense-pair:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Debug and optimized exact source tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          for opt in 0 3; do
+            rustc --edition=2021 --test -D warnings -C opt-level=$opt -C overflow-checks=yes aot-host/run/src/inverted_columns.rs -o "$RUNNER_TEMP/pair-$opt"
+            "$RUNNER_TEMP/pair-$opt" --nocapture
+          done
+      - name: Formal prefix model
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -T:30 formal/dense-pair-prefix-v1.smt2 > "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
