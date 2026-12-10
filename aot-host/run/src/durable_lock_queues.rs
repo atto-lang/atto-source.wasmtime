@@ -183,4 +183,103 @@ mod tests {
         assert_eq!(q.cancel_head(x),Ok(None));
         assert!(q.drained());
     }
+
+    // Exhaust the reachable states of four pre-admitted tickets, two FIFO
+    // lanes and two actors shared across lanes. No scheduler concurrency claim.
+    #[test]
+    fn finite_ticket_history_differential() {
+        const LANES: [u64; 4] = [1, 1, 2, 2];
+        const ACTORS: [u64; 4] = [1, 2, 1, 2];
+        const BYTES: [usize; 4] = [1, 2, 4, 8];
+        fn oracle(s: [u8; 5], action: usize) -> (i32, [u8; 5]) {
+            let mut t = s;
+            if action == 16 { t[0] = 0; return (1, t); }
+            let i = action % 4;
+            let op = action / 4;
+            let status = s[i+1];
+            let is_head = (0..4).find(|&j| LANES[j] == LANES[i] && s[j+1] != 2) == Some(i);
+            if op == 0 {
+                if s[0] == 0 || status != 0 || !is_head { return (-1, t); }
+                if (0..4).any(|j| ACTORS[j] == ACTORS[i] && s[j+1] == 1) { return (0, t); }
+                t[i+1] = 1;
+                return (1, t);
+            }
+            if (op == 1 && (status != 1 || !is_head))
+                || (op == 2 && (status != 0 || !is_head))
+                || (op == 3 && (status != 0 || is_head)) { return (-1, t); }
+            t[i+1] = 2;
+            let next = (0..4).find(|&j| LANES[j] == LANES[i] && t[j+1] != 2);
+            (if op == 3 { 1 } else { next.map_or(1, |j| j as i32 + 2) }, t)
+        }
+        fn apply(q: &mut DurableLockQueues, tickets: &[Ticket], action: usize) -> i32 {
+            if action == 16 { q.quiesce(); return 1; }
+            let t = tickets[action % 4];
+            let encode = |v: Result<Option<Ticket>, &'static str>| match v {
+                Err(_) => -1,
+                Ok(None) => 1,
+                Ok(Some(x)) => tickets.iter().position(|&y| y == x).expect("unknown ticket") as i32 + 2,
+            };
+            match action / 4 {
+                0 => match q.claim(t) { Err(_) => -1, Ok(false) => 0, Ok(true) => 1 },
+                1 => encode(q.finish(t)),
+                2 => encode(q.cancel_head(t)),
+                3 => if q.cancel_waiter(t).is_ok() { 1 } else { -1 },
+                _ => unreachable!(),
+            }
+        }
+        fn check(q: &DurableLockQueues, tickets: &[Ticket], s: [u8; 5]) {
+            let snap = q.snapshot();
+            assert_eq!(snap.accepting, s[0] == 1);
+            assert_eq!(snap.entries, (0..4).filter(|&i| s[i+1] != 2).count());
+            assert_eq!(snap.bytes, (0..4).filter(|&i| s[i+1] != 2).map(|i| BYTES[i]).sum::<usize>());
+            assert_eq!(snap.running_actors, (0..4).filter(|&i| s[i+1] == 1).count());
+            assert_eq!(q.drained(), s[0] == 0 && s[1..].iter().all(|&v| v == 2));
+            for lane in [1, 2] {
+                let expected: Vec<_> = (0..4).filter(|&i| LANES[i] == lane && s[i+1] != 2)
+                    .map(|i| (tickets[i], s[i+1] == 1)).collect();
+                let actual: Vec<_> = q.lanes.get(&lane).into_iter().flatten()
+                    .map(|entry| (entry.ticket, entry.claimed)).collect();
+                assert_eq!(actual, expected);
+            }
+            assert_eq!(q.operations.len(), snap.entries);
+            for i in 0..4 {
+                assert_eq!(q.operations.contains(&((i+1) as u64)), s[i+1] != 2);
+            }
+            for id in [1, 2] {
+                assert_eq!(q.running.contains(&actor(id)),
+                    (0..4).any(|i| ACTORS[i] == id && s[i+1] == 1));
+            }
+        }
+        let initial = [1, 0, 0, 0, 0];
+        let mut seen = HashSet::from([initial]);
+        let mut pending = VecDeque::from([(initial, Vec::<usize>::new())]);
+        let (mut edges, mut denied, mut blocked, mut accepted) = (0, 0, 0, 0);
+        while let Some((state, history)) = pending.pop_front() {
+            for action in 0..17 {
+                let mut q = DurableLockQueues::new(1, Limits::default()).unwrap();
+                let tickets: Vec<_> = (0..4).map(|i| q.enqueue(actor(ACTORS[i]),
+                    LANES[i], (i+1) as u64, BYTES[i]).unwrap().0).collect();
+                let mut prior = initial;
+                for &h in &history {
+                    let (want, after) = oracle(prior, h);
+                    assert_eq!(apply(&mut q, &tickets, h), want);
+                    prior = after;
+                }
+                assert_eq!(prior, state);
+                check(&q, &tickets, state);
+                let (want, after) = oracle(state, action);
+                assert_eq!(apply(&mut q, &tickets, action), want);
+                check(&q, &tickets, after);
+                edges += 1;
+                match want { -1 => denied += 1, 0 => blocked += 1, _ => accepted += 1 }
+                if seen.insert(after) {
+                    let mut path = history.clone();
+                    path.push(action);
+                    pending.push_back((after, path));
+                }
+            }
+        }
+        assert_eq!((seen.len(), edges, denied, blocked, accepted),
+            (88, 1496, 1170, 10, 316));
+    }
 }

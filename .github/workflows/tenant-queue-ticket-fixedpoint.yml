@@ -1,0 +1,30 @@
+name: Tenant queue ticket fixed point
+on:
+  pull_request:
+    paths:
+      - 'aot-host/run/src/durable_lock_queues.rs'
+      - 'formal/tenant-queue-ticket-fixedpoint.mjs'
+      - '.github/workflows/tenant-queue-ticket-fixedpoint.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  differential:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head model and dependency-free native queue tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node formal/tenant-queue-ticket-fixedpoint.mjs
+          rustup toolchain install 1.96.0 --profile minimal
+          rustc +1.96.0 --edition=2021 --test -D warnings aot-host/run/src/durable_lock_queues.rs -o "$RUNNER_TEMP/queue-tests"
+          "$RUNNER_TEMP/queue-tests" --nocapture
