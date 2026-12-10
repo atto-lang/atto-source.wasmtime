@@ -1,0 +1,114 @@
+name: Wasmtime dynamic checked multiplication (local debug AOT regression only)
+on:
+  pull_request:
+    paths:
+      - 'aot-host/**'
+      - '.github/workflows/dynamic-checked-i64-mul.yml'
+      - 'rust-toolchain.toml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-regression:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Admit exact source and build public LLVM producer
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object aot-host/tests/dynamic-mul-plan.py)" = 0353fc798b67b07f46bef3bafae8411065b99801
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build jq
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/mul-llvm"
+          git -C "$RUNNER_TEMP/mul-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git d6294214ce76051de70b9c5381b389df0b72a152
+          git -C "$RUNNER_TEMP/mul-llvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/mul-llvm" rev-parse HEAD)" = d6294214ce76051de70b9c5381b389df0b72a152
+          test "$(git -C "$RUNNER_TEMP/mul-llvm" rev-parse 'HEAD^{tree}')" = 82014c84456d3ddd69e0ff210b7767614e4b0abf
+          cmake -G Ninja -S "$RUNNER_TEMP/mul-llvm" -B "$RUNNER_TEMP/mul-llvm-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/mul-llvm-build" --target oreslang-llvmc --parallel 2
+          sha256sum "$RUNNER_TEMP/mul-llvm-build/oreslang-llvmc"
+      - name: Build source-local Wasmtime tools and retain default denial
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.96.0 --profile minimal
+          CARGO_TARGET_DIR="$RUNNER_TEMP/precompile" cargo +1.96.0 build --locked --manifest-path aot-host/precompile/Cargo.toml --bin oreslang-aot-build
+          CARGO_TARGET_DIR="$RUNNER_TEMP/default-run" cargo +1.96.0 build --locked --manifest-path aot-host/run/Cargo.toml
+          # Existing debug-only local regression feature; never a production release.
+          CARGO_TARGET_DIR="$RUNNER_TEMP/debug-run" cargo +1.96.0 build --locked --manifest-path aot-host/run/Cargo.toml --features insecure-dev-caller-pin
+          cargo +1.96.0 tree --locked --manifest-path aot-host/run/Cargo.toml --features insecure-dev-caller-pin > "$RUNNER_TEMP/runtime-tree.txt"
+          if grep -E 'wasmtime(-internal)?-(cranelift|winch)' "$RUNNER_TEMP/runtime-tree.txt"; then exit 1; fi
+      - name: Compile exact source candidates and execute locally built AOT regression artifacts
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          python3 aot-host/tests/dynamic-mul-plan.py --inventory
+          python3 aot-host/tests/dynamic-mul-plan.py "$work/plan"
+          compiler="$RUNNER_TEMP/mul-llvm-build/oreslang-llvmc"
+          builder="$RUNNER_TEMP/precompile/debug/oreslang-aot-build"
+          default="$RUNNER_TEMP/default-run/debug/oreslang-aot-run"
+          runner="$RUNNER_TEMP/debug-run/debug/oreslang-aot-run"
+          before=$(sha256sum "$compiler" "$builder" "$default" "$runner")
+          values=0
+          overflows=0
+          denied=0
+          while IFS=$'\t' read -r id expected digest; do
+            [[ "$id" =~ ^[0-9]{3}$ ]]
+            source="$work/plan/$id.atto"
+            printf '%s  %s\n' "$digest" "$source" | sha256sum -c -
+            timeout 30 "$compiler" --tree-shake --tree-shake-root=main --target=wasm32 "$source" > "$work/$id.ll"
+            grep -q 'target triple = "wasm32-' "$work/$id.ll"
+            if [[ "$expected" == overflow ]]; then
+              grep -Eq 'call .*@llvm.smul.with.overflow.i64' "$work/$id.ll"
+              grep -Eq 'call void @llvm.trap' "$work/$id.ll"
+            fi
+            clang --target=wasm32 -x ir -O0 -nostdlib -Wl,--no-entry -Wl,--export=main -Wl,--initial-memory=131072 -Wl,--max-memory=131072 -o "$work/$id.wasm" "$work/$id.ll"
+            wasm_pin=$(sha256sum "$work/$id.wasm" | cut -d' ' -f1)
+            timeout 30 "$builder" "$work/$id.wasm" "$wasm_pin" "$work/$id.cwasm" > "$work/meta"
+            grep -Fx "wasm_sha256=$wasm_pin" "$work/meta"
+            pin=$(sed -n 's/^aot_sha256=//p' "$work/meta")
+            [[ "$pin" =~ ^[0-9a-f]{64}$ ]]
+            test "$pin" = "$(sha256sum "$work/$id.cwasm" | cut -d' ' -f1)"
+            if [[ "$denied" = 0 && "$expected" != overflow ]]; then
+              rc=0
+              timeout 10 "$default" "$work/$id.cwasm" "$pin" > "$work/out" 2> "$work/err" || rc=$?
+              test "$rc" = 1
+              test ! -s "$work/out"
+              grep -F 'AOT execution is disabled unless' "$work/err"
+              denied=1
+            fi
+            rc=0
+            timeout 10 "$runner" "$work/$id.cwasm" "$pin" > "$work/out" 2> "$work/err" || rc=$?
+            if [[ "$expected" == overflow ]]; then
+              test "$rc" = 1
+              test ! -s "$work/out"
+              grep -Ei 'unreachable.*instruction|wasm trap:.*unreachable' "$work/err"
+              overflows=$((overflows+1))
+            else
+              test "$rc" = 0
+              test ! -s "$work/err"
+              printf '%s\n' "$expected" | diff - "$work/out"
+              values=$((values+1))
+            fi
+            sha256sum "$work/$id.ll" "$work/$id.wasm" "$work/$id.cwasm"
+            echo "DEBUG_REGRESSION_EXECUTED id=$id expected=$expected exit=$rc"
+          done < <(jq -r '.[] | [.id,(.expected // "overflow"),.sha256] | @tsv' "$work/plan/plan.json")
+          test "$values" = 99 && test "$overflows" = 70 && test "$denied" = 1
+          test "$before" = "$(sha256sum "$compiler" "$builder" "$default" "$runner")"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git -C "$RUNNER_TEMP/mul-llvm" diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
+          echo 'WASMTIME_DEBUG_DYNAMIC_MUL_PASS cases=169 values=99 overflows=70 default_denial=1 production=NOT_QUALIFIED'

@@ -1,0 +1,32 @@
+name: Authorization incremental checkpoint host oracle
+on:
+  pull_request:
+    paths:
+      - 'tests/auth_incremental_guard_v1.rs'
+      - '.github/workflows/auth-incremental-guard-v1.yml'
+  push:
+    branches: [feat/auth-incremental-guard-v1]
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute exact-head pinned Rust host oracle
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object tests/auth_incremental_guard_v1.rs)" = 2e40bc727799cadfe4e2e2bf20b33f6c27424383
+          rustup toolchain install 1.96.0 --profile minimal
+          rustc +1.96.0 --version
+          rustc +1.96.0 --edition=2021 --test -D warnings tests/auth_incremental_guard_v1.rs -o "$RUNNER_TEMP/auth-incremental"
+          "$RUNNER_TEMP/auth-incremental" --nocapture | tee "$RUNNER_TEMP/auth-incremental.log"
+          grep -Fx 'RUST_INCREMENTAL_GUARD_PASS checks=76832' "$RUNNER_TEMP/auth-incremental.log"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
