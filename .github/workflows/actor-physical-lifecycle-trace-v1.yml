@@ -1,10 +1,10 @@
 name: Physical actor lifecycle reference trace checker
 on:
   pull_request:
-    paths: ['formal/actor-physical-lifecycle-trace-v1.mjs', '.github/workflows/actor-physical-lifecycle-trace-v1.yml']
+    paths: ['formal/actor-physical-lifecycle-trace-v1.mjs', '.github/workflows/actor-physical-lifecycle-trace-v1.yml', 'verification/check_actor_lifecycle_mutants.mjs']
   push:
     branches: [main]
-    paths: ['formal/actor-physical-lifecycle-trace-v1.mjs', '.github/workflows/actor-physical-lifecycle-trace-v1.yml']
+    paths: ['formal/actor-physical-lifecycle-trace-v1.mjs', '.github/workflows/actor-physical-lifecycle-trace-v1.yml', 'verification/check_actor_lifecycle_mutants.mjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,5 +47,7 @@ jobs:
             echo 'Empty trace unexpectedly accepted' >&2
             exit 1
           fi
+          test "$(git hash-object verification/check_actor_lifecycle_mutants.mjs)" = c5a64d6f65c110326ffcd2ab479fe8d47798b6a0
+          timeout 60 node verification/check_actor_lifecycle_mutants.mjs "$src"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='QUALIFIED_SOURCE_HEAD_TREE %H %T'
