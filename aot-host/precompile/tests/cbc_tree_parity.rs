@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use wasmtime::{Config, Engine, Instance, Module, Store};
 
 #[test]
+#[ignore = "requires locally compiled CBC_TEST_WASM fixture"]
 fn cbc_tree_parity() {
     let path = std::env::var_os("CBC_TEST_WASM").expect("CBC_TEST_WASM required");
     let bytes = std::fs::read(path).expect("read locally compiled test guest");
