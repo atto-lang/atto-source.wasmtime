@@ -1,0 +1,2 @@
+fnc negate(int x) -> int { return -x; }
+fnc main() -> int { return negate(42); }

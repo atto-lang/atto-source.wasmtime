@@ -1,0 +1,3 @@
+fnc warn(int x) -> int { return x * 4 + 2; }
+fnc info(int x) -> int { return x * 2 + 1; }
+fnc main() -> int { return warn(10) + info(10) + warn(1); }
