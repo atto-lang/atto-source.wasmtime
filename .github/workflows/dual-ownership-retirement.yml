@@ -1,0 +1,26 @@
+name: Combined ownership retirement model
+on:
+  pull_request:
+    paths: ['formal/dual-ownership-retirement.mjs','aot-host/run/src/tenant_isolation.rs','aot-host/run/src/durable_lock_queues.rs','.github/workflows/dual-ownership-retirement.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact-head reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          node formal/dual-ownership-retirement.mjs
+          node --jitless formal/dual-ownership-retirement.mjs
+          git diff --exit-code HEAD --
