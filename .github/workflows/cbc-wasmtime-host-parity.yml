@@ -31,6 +31,6 @@ jobs:
           clang --version
           for opt in 0 3; do
             clang --target=wasm32 -std=c17 -Wall -Wextra -Werror -ffreestanding -fno-builtin -nostdlib -O"$opt" -Wl,--no-entry -Wl,--export=boundary -Wl,--export=run -Wl,--export=cell aot-host/tests/cbc-tree-wasm-v1.c -o "$RUNNER_TEMP/probe.wasm"
-            CBC_TEST_WASM="$RUNNER_TEMP/probe.wasm" cargo +1.96.0 test --locked --release --manifest-path aot-host/precompile/Cargo.toml --test cbc_tree_parity -- --nocapture
+            CBC_TEST_WASM="$RUNNER_TEMP/probe.wasm" cargo +1.96.0 test --locked --release --manifest-path aot-host/precompile/Cargo.toml --test cbc_tree_parity -- --ignored --nocapture
           done
           git diff --exit-code HEAD --
