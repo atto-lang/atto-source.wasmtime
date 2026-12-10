@@ -42,3 +42,11 @@ jobs:
           done
           git diff --exit-code HEAD --
           git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+      - name: Replay abstract two-actor resource conservation
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y z3
+          test "$(git hash-object verification/terminal-drain/terminal-drain-conservation.smt2)" = a545a63fec9c910b0687c6166755fb8146aaab01
+          z3 -smt2 verification/terminal-drain/terminal-drain-conservation.smt2 | tee "$RUNNER_TEMP/drain-conservation.log"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat > "$RUNNER_TEMP/drain-conservation-expected.txt"
+          diff -u "$RUNNER_TEMP/drain-conservation-expected.txt" "$RUNNER_TEMP/drain-conservation.log"
