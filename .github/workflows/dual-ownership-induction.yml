@@ -1,7 +1,7 @@
 name: Dual ownership retirement induction
 on:
   pull_request:
-    paths: ['formal/DualOwnershipRetirementInduction.smt2','aot-host/run/src/tenant_isolation.rs','aot-host/run/src/durable_lock_queues.rs','.github/workflows/dual-ownership-induction.yml']
+    paths: ['formal/DualOwnershipRetirementInduction.smt2','formal/check_dual_ownership_induction_mutants.py','aot-host/run/src/tenant_isolation.rs','aot-host/run/src/durable_lock_queues.rs','.github/workflows/dual-ownership-induction.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,4 +28,7 @@ jobs:
           test ! -s "$RUNNER_TEMP/proof.err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/proof"
           cat "$RUNNER_TEMP/proof"
+          test "$(git hash-object --no-filters formal/check_dual_ownership_induction_mutants.py)" = 3ed8d6a59b31d6cff617a7ab3d3b2a6e29b1764e
+          python3 formal/check_dual_ownership_induction_mutants.py
+          python3 -O formal/check_dual_ownership_induction_mutants.py
           git diff --exit-code HEAD --
