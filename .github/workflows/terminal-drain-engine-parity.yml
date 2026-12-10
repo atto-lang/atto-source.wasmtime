@@ -1,0 +1,44 @@
+name: Wasmtime terminal drain history qualification
+on:
+  pull_request:
+    paths:
+      - 'verification/terminal-drain/**'
+      - 'aot-host/precompile/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/terminal-drain-engine-parity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source identity and install toolchain
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/terminal-drain/actor_terminal_drain.c)" = 133b922456f5fbfdb95a70ba00b71d22303823c3
+          rustup toolchain install 1.96.0 --profile minimal
+          sudo apt-get update -qq
+          sudo apt-get install -y clang lld
+          clang --version
+          cargo +1.96.0 --version
+      - name: Execute both optimization modes on the pinned Wasmtime engine
+        run: |
+          set -euo pipefail
+          for opt in 0 2; do
+            wasm="$RUNNER_TEMP/drain-O$opt.wasm"
+            clang --target=wasm32-unknown-unknown -std=c17 -Wall -Wextra -Werror -O"$opt" -nostdlib -Wl,--no-entry -Wl,--export=actor_terminal_drain_step -Wl,--export=actor_terminal_drain_refundable verification/terminal-drain/actor_terminal_drain.c -o "$wasm"
+            cargo +1.96.0 run --locked --manifest-path aot-host/precompile/Cargo.toml --example terminal_drain_history -- "$wasm" | tee "$RUNNER_TEMP/drain-O$opt.log"
+            grep -Fx 'PASS WASMTIME_DRAIN_HISTORY histories=960800 steps=6565468 terminal=208149 refunds=7422' "$RUNNER_TEMP/drain-O$opt.log"
+          done
+          git diff --exit-code HEAD --
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
