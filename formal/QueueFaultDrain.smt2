@@ -1,0 +1,53 @@
+; Queue fault/drain safety: serialized host operations; authenticated tickets assumed.
+; Byte charges are mathematical integers. No external completion or liveness proof.
+(set-logic QF_LIA)
+(declare-const p Int)
+(declare-const r Int)
+(declare-const b Int)
+(declare-const sealed Bool)
+(declare-const dead Bool)
+(declare-const op Int)
+(declare-const n Int)
+(declare-const auth Bool)
+(declare-const P Int)
+(declare-const R Int)
+(declare-const B Int)
+(declare-const S Bool)
+(declare-const D Bool)
+; p pending, r claimed, b total charge (positive per entry).
+(define-fun inv ((p Int) (r Int) (b Int) (s Bool) (d Bool)) Bool
+ (and (>= p 0) (>= r 0) (>= b (+ p r)) (= (= b 0) (= (+ p r) 0))
+      (=> d (and s (= p 0) (= r 0) (= b 0)))))
+(assert (inv p r b sealed dead))
+(define-fun enq () Bool (and (= op 0) (not dead) (not sealed) (> n 0)))
+(define-fun claim () Bool (and (= op 1) (not dead) (not sealed) auth (> p 0)))
+(define-fun finish () Bool (and (= op 2) (not dead) auth (> r 0) (> n 0)
+  (>= (- b n) (- (+ p r) 1)) (= (= (- b n) 0) (= (+ p r) 1))))
+(define-fun cancel () Bool (and (= op 3) (not dead) auth (> p 0) (> n 0)
+  (>= (- b n) (- (+ p r) 1)) (= (= (- b n) 0) (= (+ p r) 1))))
+(define-fun fault () Bool (and (= op 4) (not dead)))
+(define-fun destroy () Bool (and (= op 5) (not dead) sealed (= p 0) (= r 0) (= b 0)))
+(define-fun step () Bool (and
+ (= P (+ p (ite enq 1 0) (ite claim (- 1) 0) (ite cancel (- 1) 0)))
+ (= R (+ r (ite claim 1 0) (ite finish (- 1) 0)))
+ (= B (+ b (ite enq n 0) (ite (or finish cancel) (- n) 0)))
+ (= S (or sealed fault))
+ (= D (or dead destroy (and fault (= p 0) (= r 0) (= b 0))))))
+; 1 preservation, 2-3 fault retention, 4 irreversible seal, 5 no late admission.
+(push)(assert step)(assert (not (inv P R B S D)))(check-sat)(pop)
+(push)(assert step)(assert fault)(assert (> (+ p r) 0))(assert D)(check-sat)(pop)
+(push)(assert step)(assert fault)(assert (or (distinct P p) (distinct R r) (distinct B b)))(check-sat)(pop)
+(push)(assert step)(assert sealed)(assert (not S))(check-sat)(pop)
+(push)(assert step)(assert sealed)(assert (or enq claim))(check-sat)(pop)
+; 6-8 denial stutters, no running cancellation, destruction drains.
+(push)(assert step)(assert (not auth))(assert (or (= op 1) (= op 2) (= op 3)))(assert (or (distinct P p) (distinct R r) (distinct B b)))(check-sat)(pop)
+(push)(assert step)(assert cancel)(assert (distinct R r))(check-sat)(pop)
+(push)(assert step)(assert D)(assert (> (+ P R B) 0))(check-sat)(pop)
+; Legal controls: fault retains claimed work, finish after seal, empty destruction.
+(push)(assert step)(assert fault)(assert (> r 0))(assert S)(assert (not D))(check-sat)(pop)
+(push)(assert step)(assert sealed)(assert finish)(assert (= R 0))(assert (= B 0))(check-sat)(pop)
+(push)(assert step)(assert destroy)(assert D)(check-sat)(pop)
+; Defect witnesses: unconditional fault destruction, post-seal claim, unauthenticated refund.
+(push)(assert fault)(assert (> r 0))(assert D)(assert (= R r))(assert (= B b))(assert S)(assert (not (inv p R B S D)))(check-sat)(pop)
+(push)(assert sealed)(assert (not dead))(assert (> p 0))(assert (= P (- p 1)))(assert (= R (+ r 1)))(check-sat)(pop)
+(push)(assert (not auth))(assert (> r 0))(assert (= R (- r 1)))(assert (< B b))(check-sat)(pop)
