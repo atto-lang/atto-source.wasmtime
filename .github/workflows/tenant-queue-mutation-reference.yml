@@ -1,0 +1,35 @@
+name: Tenant queue sequence and retirement mutation reference
+on:
+  pull_request:
+    paths: ['formal/tenant-queue-sequence-width.smt2', 'formal/tenant-queue-retirement.smt2', 'formal/check_tenant_queue_mutants.py', '.github/workflows/tenant-queue-mutation-reference.yml', 'aot-host/run/src/durable_lock_queues.rs', 'aot-host/run/src/tenant_isolation.rs']
+  push:
+    branches: [main]
+    paths: ['formal/tenant-queue-sequence-width.smt2', 'formal/tenant-queue-retirement.smt2', 'formal/check_tenant_queue_mutants.py', '.github/workflows/tenant-queue-mutation-reference.yml', 'aot-host/run/src/durable_lock_queues.rs', 'aot-host/run/src/tenant_isolation.rs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact abstract queue proof and eight formula mutations
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/check_tenant_queue_mutants.py)" = 351516f33e3935de45ca5cb5909ac33bc797f004
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 --version
+          python3 -I formal/check_tenant_queue_mutants.py > "$RUNNER_TEMP/queue-normal"
+          python3 -I -O formal/check_tenant_queue_mutants.py > "$RUNNER_TEMP/queue-opt"
+          diff -u "$RUNNER_TEMP/queue-normal" "$RUNNER_TEMP/queue-opt"
+          cat "$RUNNER_TEMP/queue-normal"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
