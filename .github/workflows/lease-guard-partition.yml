@@ -1,0 +1,37 @@
+name: Lease guard partition and mutation reference
+on:
+  pull_request:
+    paths: ['formal/LeaseGuardPartition.smt2', 'formal/check_lease_guard_partition.py', 'contracts/queue-delivery-v1/lease-guards.atto', '.github/workflows/lease-guard-partition.yml']
+  push:
+    branches: [main]
+    paths: ['formal/LeaseGuardPartition.smt2', 'formal/check_lease_guard_partition.py', 'contracts/queue-delivery-v1/lease-guards.atto', '.github/workflows/lease-guard-partition.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and execute abstract reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+          test "$(git hash-object --no-filters formal/LeaseGuardPartition.smt2)" = 3dcb59d0085f26279ad40a6d9142b5f7997e7b13
+          test "$(git hash-object --no-filters formal/check_lease_guard_partition.py)" = b7cc91eb9096e1a187e3282c4b88935395295917
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          python3 -I formal/check_lease_guard_partition.py
+          python3 -I -O formal/check_lease_guard_partition.py
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
