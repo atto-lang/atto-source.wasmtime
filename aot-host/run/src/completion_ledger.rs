@@ -11,13 +11,17 @@ pub(crate) const MAX_EXTERNAL_COMPLETIONS: usize = 1024;
 pub(crate) struct ExternalCompletion {
     generation: u64,
     operation: u64,
+    serial: u64,
     identity: Arc<()>,
 }
 
 pub(crate) struct CompletionLedger {
     generation: u64,
     limit: usize,
-    pending: HashMap<u64, Arc<()>>,
+    // Retain one identity for the lifetime of the ledger; receipts clone it.
+    identity: Arc<()>,
+    next_serial: u64,
+    pending: HashMap<u64, u64>,
 }
 
 impl CompletionLedger {
@@ -25,7 +29,9 @@ impl CompletionLedger {
         if generation == 0 || !(1..=MAX_EXTERNAL_COMPLETIONS).contains(&limit) {
             return Err("invalid completion ledger limits");
         }
-        Ok(Self { generation, limit, pending: HashMap::new() })
+        let mut pending = HashMap::new();
+        pending.try_reserve(limit).map_err(|_| "external completion allocation failed")?;
+        Ok(Self { generation, limit, identity: Arc::new(()), next_serial: 1, pending })
     }
 
     pub(crate) fn register(&mut self, operation: u64) -> Result<ExternalCompletion, &'static str> {
@@ -35,14 +41,19 @@ impl CompletionLedger {
         if self.pending.len() >= self.limit {
             return Err("external completion capacity exhausted");
         }
-        let identity = Arc::new(());
-        self.pending.insert(operation, Arc::clone(&identity));
-        Ok(ExternalCompletion { generation: self.generation, operation, identity })
+        let serial = self.next_serial;
+        let next = serial.checked_add(1).ok_or("external completion identity exhausted")?;
+        let receipt = ExternalCompletion { generation: self.generation, operation,
+            serial, identity: Arc::clone(&self.identity) };
+        self.pending.insert(operation, serial);
+        self.next_serial = next;
+        Ok(receipt)
     }
 
     pub(crate) fn complete(&mut self, receipt: &ExternalCompletion) -> Result<(), &'static str> {
         if receipt.generation != self.generation ||
-            !self.pending.get(&receipt.operation).is_some_and(|owner| Arc::ptr_eq(owner, &receipt.identity)) {
+            !Arc::ptr_eq(&self.identity, &receipt.identity) ||
+            self.pending.get(&receipt.operation) != Some(&receipt.serial) {
             return Err("stale, foreign or consumed completion receipt");
         }
         self.pending.remove(&receipt.operation);
@@ -109,4 +120,88 @@ mod tests {
         l.complete(&callback).unwrap();
         assert!(l.is_empty());
     }
+    #[test]
+    fn serial_exhaustion_preserves_live_receipts_and_denials() {
+        let mut l = CompletionLedger::new(7, 2).unwrap();
+        // Isolated fresh ledger; skip unused serials, never rewind.
+        l.next_serial = u64::MAX - 2;
+        let a = l.register(1).unwrap();
+        assert!(l.register(1).is_err());
+        let b = l.register(2).unwrap();
+        assert_eq!(a.serial, u64::MAX - 2);
+        assert_eq!(b.serial, u64::MAX - 1);
+        assert!(Arc::ptr_eq(&a.identity, &b.identity));
+        l.complete(&a).unwrap();
+        for _ in 0..1024 {
+            assert!(l.register(1).is_err());
+            assert_eq!(l.next_serial, u64::MAX);
+            assert!(l.complete(&a).is_err());
+            assert_eq!(l.pending.len(), 1);
+        }
+        l.complete(&b).unwrap();
+        assert!(l.is_empty());
+        assert!(l.register(1).is_err());
+    }
+
+    // Independent token-index oracle: two live ledgers of equal generation,
+    // two reusable operations, retained stale tokens, and a foreign receipt.
+    // Exhaust every length-five history; no production change or I/O oracle.
+    #[test]
+    fn bounded_receipt_histories_refine_independent_oracle() {
+        const ACTIONS: usize = 14;
+        const DEPTH: u32 = 5;
+        let mut transitions = 0usize;
+        let mut accepts = 0usize;
+        let mut denies = 0usize;
+        for mut word in 0..ACTIONS.pow(DEPTH) {
+            let mut ledgers = [CompletionLedger::new(7, 1).unwrap(), CompletionLedger::new(7, 1).unwrap()];
+            let mut expected: [[Option<usize>; 2]; 2] = [[None; 2]; 2];
+            let mut receipts = Vec::new();
+            let mut origins = Vec::new();
+            for _ in 0..DEPTH {
+                let action = word % ACTIONS;
+                word /= ACTIONS;
+                let owner = action % 2;
+                if action < 4 {
+                    let operation = action / 2;
+                    let want = expected[owner].iter().all(Option::is_none);
+                    let got = ledgers[owner].register((operation + 1) as u64);
+                    assert_eq!(got.is_ok(), want);
+                    if let Ok(receipt) = got {
+                        expected[owner][operation] = Some(receipts.len());
+                        origins.push((owner, operation));
+                        receipts.push(receipt);
+                    }
+                    if want { accepts += 1; } else { denies += 1; }
+                } else {
+                    let token = (action - 4) / 2;
+                    // Unissued tokens are not constructible in the public API.
+                    // Use an authentic foreign-generation receipt instead.
+                    let foreign = CompletionLedger::new(8, 1).unwrap().register(1).unwrap();
+                    let receipt = receipts.get(token).unwrap_or(&foreign);
+                    let want = origins.get(token).is_some_and(|&(o, op)|
+                        o == owner && expected[o][op] == Some(token));
+                    assert_eq!(ledgers[owner].complete(receipt).is_ok(), want);
+                    if want {
+                        let (o, op) = origins[token];
+                        expected[o][op] = None;
+                        accepts += 1;
+                    } else { denies += 1; }
+                }
+                for o in 0..2 {
+                    assert_eq!(ledgers[o].is_empty(), expected[o].iter().all(Option::is_none));
+                    assert_eq!(ledgers[o].pending.len(), expected[o].iter().filter(|v| v.is_some()).count());
+                    for op in 0..2 {
+                        assert_eq!(ledgers[o].pending.contains_key(&((op + 1) as u64)), expected[o][op].is_some());
+                    }
+                }
+                transitions += 1;
+            }
+        }
+        assert_eq!(transitions, ACTIONS.pow(DEPTH) * DEPTH as usize);
+        assert_eq!(accepts + denies, transitions);
+        assert!(accepts > 0 && denies > 0);
+        println!("RECEIPT_LEDGER_REFINEMENT_PASS histories={} transitions={} accepted={} denied={}", ACTIONS.pow(DEPTH), transitions, accepts, denies);
+    }
+
 }

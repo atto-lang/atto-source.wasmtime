@@ -78,3 +78,46 @@ Keep the Cargo builds independent; workspace feature unification must not add ru
 [atto-source.rs](https://github.com/atto-lang/atto-source.rs) compiles AttoLang to Wasm. [atto-source.wasm](https://github.com/atto-lang/atto-source.wasm) owns the browser and Node.js host and shared guest contracts. This repository owns the native runtime, not a second source compiler or a JavaScript API host. Native C/LLVM-generated Wasm tests do not establish source-compiled AttoLang parity.
 
 Imported from [atto-source.wasm at fb77767f](https://github.com/atto-lang/atto-source.wasm/tree/fb77767fea8f84911b6cd051d7131010d86d9782/aot-host). Original code is retained pending verification and coordinated cutover. No passing new-repo build is implied. Follow [organization agent policy](https://github.com/atto-lang/.github/blob/main/AGENTS.md).
+
+## AI implementation handoff (proposed rollout)
+
+This roadmap is a target, not evidence of implemented features. Before coding, read organization and repository AGENTS.md, inspect the current main tree, open PRs and issues, and reconcile this plan with current normative specifications. Reuse existing implementations rather than duplicating them. Mark each milestone PLANNED, PARTIAL, IMPLEMENTED or VERIFIED with links and exact evidence; initial status is unassessed unless stated above.
+
+### Phase 1
+
+- [ ] Reproduce independent precompiler/runner builds and existing smoke/negative tests; inventory imported provenance and supported Wasm ABI.
+- [ ] Add positive, negative and regression fixtures; record reproducible commands and exact-head results before advancing.
+
+### Phase 2
+
+- [ ] Seal offline AOT artifact manifest with authenticated authorization, target/engine compatibility, digest verification and safe deserialization trust boundary.
+- [ ] Add positive, negative and regression fixtures; record reproducible commands and exact-head results before advancing.
+
+### Phase 3
+
+- [ ] Enforce compiler-free runner linkage, deny-by-default imports, fuel/memory/table limits and deterministic tenant cleanup; test hostile artifacts.
+- [ ] Add positive, negative and regression fixtures; record reproducible commands and exact-head results before advancing.
+
+### Phase 4
+
+- [ ] Implement actor mailbox, scheduling, cancellation, backpressure and isolation contracts with bounded model checks and runtime negative controls.
+- [ ] Add positive, negative and regression fixtures; record reproducible commands and exact-head results before advancing.
+
+### Phase 5
+
+- [ ] Add capability-scoped WASI and native bindings, separate process sandbox where required, and explicit unsupported JS imports.
+- [ ] Add positive, negative and regression fixtures; record reproducible commands and exact-head results before advancing.
+
+### Phase 6
+
+- [ ] Run source-compiled Atto guests against JS and native hosts, verify parity, AOT and zero-GC claims separately; keep production disabled until security and release gates pass.
+- [ ] Add positive, negative and regression fixtures; record reproducible commands and exact-head results before advancing.
+
+## Delivery and acceptance gates
+
+- Create a scoped draft PR for each work package with dependencies, changes, tests, evidence and blockers. Resolve conflicts semantically; stack dependent changes in order and requalify changed trees.
+- Keep canonical semantics in [atto-spec](https://github.com/atto-lang/atto-spec); coordinate [compiler parity](https://github.com/atto-lang/atto-compilers-parity-testing) and [platform conformance](https://github.com/atto-lang/atto-platform-conformance). Track unsupported features explicitly across Java, Rust, LLVM, Forge, .NET, Cranelift, Wasm, JS and Wasmtime where applicable.
+- Record exact source/head/tree SHA, toolchain, commands, executed steps, fixture counts, negative controls, artifact digests and receipt URLs. Zero-step/no-runner CI is NOT_EXECUTED. Never infer success from a green empty job. Use an authorized mirror only under source-export policy, without secrets or cross-org checkout.
+- Separate unit tests, guest execution, bounded model checking, solver results and machine-checked proofs. Document assumptions and bounds; UNKNOWN is not PASS.
+- Preserve actor isolation, cancellation cleanup, deterministic ownership and strict AOT/zero-GC targets where applicable. Reject unsupported paths rather than silently falling back.
+- At handoff, update this roadmap with completed phase, remaining tasks, exact PRs/SHAs, reproducible evidence and the next smallest independently testable task. Do not mark a feature complete merely because a PR exists.

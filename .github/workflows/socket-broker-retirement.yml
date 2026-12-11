@@ -1,0 +1,28 @@
+name: Socket broker retirement reference
+on:
+  pull_request:
+    paths: ['formal/socket-broker-retirement.mjs','aot-host/run/src/tenant_isolation.rs','aot-host/run/src/completion_ledger.rs','.github/workflows/socket-broker-retirement.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute normal and JIT-less exact-head lifecycle model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters formal/socket-broker-retirement.mjs)" = 0d7b6fb3cdf716feb51a2113a6fb48ac04511eca
+          node formal/socket-broker-retirement.mjs | tee "$RUNNER_TEMP/normal"
+          node --jitless formal/socket-broker-retirement.mjs | tee "$RUNNER_TEMP/jitless"
+          diff -u "$RUNNER_TEMP/normal" "$RUNNER_TEMP/jitless"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

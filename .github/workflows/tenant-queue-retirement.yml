@@ -1,0 +1,39 @@
+name: Tenant queue retirement induction
+on:
+  pull_request:
+    paths:
+      - 'formal/tenant-queue-retirement.smt2'
+      - '.github/workflows/tenant-queue-retirement.yml'
+      - 'aot-host/run/src/tenant_isolation.rs'
+      - 'aot-host/run/src/durable_lock_queues.rs'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/tenant-queue-retirement.smt2'
+      - '.github/workflows/tenant-queue-retirement.yml'
+      - 'aot-host/run/src/tenant_isolation.rs'
+      - 'aot-host/run/src/durable_lock_queues.rs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - name: Execute queue retirement induction and omitted guard witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/tenant-queue-retirement.smt2)" = 0aa661cd14bcc7ccc40be914b2ff710607ce25a9
+          z3 -smt2 formal/tenant-queue-retirement.smt2 | tee "$RUNNER_TEMP/queue.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected.txt"
+          diff -u "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/queue.txt"

@@ -1,0 +1,34 @@
+name: Dual ownership retirement induction
+on:
+  pull_request:
+    paths: ['formal/DualOwnershipRetirementInduction.smt2','formal/check_dual_ownership_induction_mutants.py','aot-host/run/src/tenant_isolation.rs','aot-host/run/src/durable_lock_queues.rs','.github/workflows/dual-ownership-induction.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact proof and witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters formal/DualOwnershipRetirementInduction.smt2)" = e6595f27d6e0d826cb320238f0c1dcc26152a525
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60 z3 -smt2 formal/DualOwnershipRetirementInduction.smt2 > "$RUNNER_TEMP/proof" 2> "$RUNNER_TEMP/proof.err"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/proof"
+          cat "$RUNNER_TEMP/proof"
+          test "$(git hash-object --no-filters formal/check_dual_ownership_induction_mutants.py)" = 3ed8d6a59b31d6cff617a7ab3d3b2a6e29b1764e
+          python3 formal/check_dual_ownership_induction_mutants.py
+          python3 -O formal/check_dual_ownership_induction_mutants.py
+          git diff --exit-code HEAD --
