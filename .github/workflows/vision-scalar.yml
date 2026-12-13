@@ -1,0 +1,46 @@
+name: Wasmtime bounded vision development AOT guest
+on:
+  pull_request:
+    paths:
+      - 'aot-host/**'
+      - '.github/workflows/vision-scalar.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact runtime head
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          git rev-parse HEAD HEAD^{tree}
+      - name: Build pinned public LLVM producer without credentials
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          git init "$RUNNER_TEMP/vision-llvm"
+          git -C "$RUNNER_TEMP/vision-llvm" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.llvm.git 05a09fc1f66b26ce890e14dd85369ed4e289c989
+          git -C "$RUNNER_TEMP/vision-llvm" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/vision-llvm" rev-parse HEAD)" = '05a09fc1f66b26ce890e14dd85369ed4e289c989'
+          test "$(git -C "$RUNNER_TEMP/vision-llvm" rev-parse 'HEAD^{tree}')" = 'ac9083bd212aa2e000d0715c4dab6b80a5f4b22b'
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm-dev lld cmake ninja-build
+          cmake -G Ninja -S "$RUNNER_TEMP/vision-llvm" -B "$RUNNER_TEMP/vision-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build "$RUNNER_TEMP/vision-build" --target oreslang-llvmc --parallel 2
+      - name: Execute native developer-only qualification; production remains disabled
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.96.0 --profile minimal
+          compiler="$RUNNER_TEMP/vision-build/oreslang-llvmc"
+          export VISION_COMPILER_SHA256="$(sha256sum "$compiler" | cut -d' ' -f1)"
+          bash aot-host/tests/vision-scalar.sh "$compiler" | tee "$RUNNER_TEMP/vision.log"
+          grep -Fx 'WASMTIME_VISION_DEV_AOT_PASS cases=16 wrong_oracle=1 default_denial=1' "$RUNNER_TEMP/vision.log"

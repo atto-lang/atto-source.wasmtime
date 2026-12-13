@@ -1,0 +1,37 @@
+name: Wasmtime owner completion host reference
+on:
+  pull_request:
+    paths:
+      - 'verification/owner-completion-pump.rs'
+      - '.github/workflows/owner-completion-host-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require source-local candidate
+        env:
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          TARGET_REPO: ${{ github.repository }}
+        run: test "$SOURCE_REPO" = "$TARGET_REPO"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute exact source-local Rust reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/owner-completion-pump.rs)" = 2dc75c138e1e3e1f45ad5ba252e798c042cfcf20
+          for opt in 0 3; do
+            rustc +stable --edition=2021 --test -D warnings -C opt-level="$opt" verification/owner-completion-pump.rs -o "$RUNNER_TEMP/pump"
+            timeout 90 "$RUNNER_TEMP/pump" --nocapture | tee "$RUNNER_TEMP/result"
+            grep -F '4 passed; 0 failed; 0 ignored' "$RUNNER_TEMP/result"
+            grep -Fx 'RUST_OWNER_FREE_INDEX_PASS reservations=65536 boundary_cases=3' "$RUNNER_TEMP/result"
+          done
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
