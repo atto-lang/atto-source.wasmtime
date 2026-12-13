@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
-use crate::durable_lock_queues::{DurableLockQueues, Limits as DurableQueueLimits};
+use crate::durable_lock_queues::{ActorKey, Ticket, DurableLockQueues, Limits as DurableQueueLimits};
 use wasmtime::{Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 type Failure = Box<dyn Error>;
@@ -192,6 +192,33 @@ impl TenantRegistry {
         Ok(tenant)
     }
 
+    // Trusted synchronous broker only. A ticket does not prove external completion.
+    pub(crate) fn enqueue_host_work(&mut self, handle: &TenantHandle, actor: ActorKey,
+        lock: u64, operation: u64, bytes: usize) -> Result<(Ticket, bool), Failure> {
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running { return Err("tenant is quiescing".into()); }
+        Ok(tenant.durable.enqueue(actor, lock, operation, bytes)?)
+    }
+    pub(crate) fn claim_host_work(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<bool, Failure> {
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running { return Err("tenant is quiescing".into()); }
+        Ok(tenant.durable.claim(ticket)?)
+    }
+    // Caller must independently establish physical completion before invoking.
+    pub(crate) fn finish_host_work(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<Option<Ticket>, Failure> {
+        Ok(self.checked_mut(handle)?.durable.finish(ticket)?)
+    }
+    pub(crate) fn cancel_host_head(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<Option<Ticket>, Failure> {
+        Ok(self.checked_mut(handle)?.durable.cancel_head(ticket)?)
+    }
+    pub(crate) fn cancel_host_waiter(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<(), Failure> {
+        Ok(self.checked_mut(handle)?.durable.cancel_waiter(ticket)?)
+    }
+
     pub fn invoke(&mut self, handle: &TenantHandle, fuel: u64) -> Result<i64, Failure> {
         // Validate before looking up a tenant; invalid host requests never
         // consume another tenant's quota.
@@ -217,12 +244,15 @@ impl TenantRegistry {
             Ok(output)
         })();
 
-        // Always retire a compartment after a failed invocation, whether
-        // Wasmtime reports a trap, fuel setup error, or an ABI lookup error.
-        // Retain the old identity in the external handle to fence reopening
-        // a tenant with the same string ID after this Store is destroyed.
+        // Seal every failed invocation, including ABI/setup errors. An
+        // empty queue permits immediate Store destruction. Nonempty queues
+        // retain their compartment and authority until exact host cleanup;
+        // a trap is not proof that a claimed external operation has ended.
         if outcome.is_err() {
-            self.tenants.remove(&handle.id);
+            tenant.phase = Phase::Quiescing;
+            if tenant.durable.seal_after_fault() {
+                self.tenants.remove(&handle.id);
+            }
         }
         outcome
     }
