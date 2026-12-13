@@ -217,12 +217,15 @@ impl TenantRegistry {
             Ok(output)
         })();
 
-        // Always retire a compartment after a failed invocation, whether
-        // Wasmtime reports a trap, fuel setup error, or an ABI lookup error.
-        // Retain the old identity in the external handle to fence reopening
-        // a tenant with the same string ID after this Store is destroyed.
+        // Close admission on every execution failure. Retain the Store and
+        // identity while trusted host queue work still owns the generation.
+        // The broker must settle existing work before explicit destruction.
         if outcome.is_err() {
-            self.tenants.remove(&handle.id);
+            tenant.durable.quiesce();
+            tenant.phase = Phase::Quiescing;
+            if tenant.durable.drained() {
+                self.tenants.remove(&handle.id);
+            }
         }
         outcome
     }
@@ -249,6 +252,92 @@ impl TenantRegistry {
         // cannot overlap an invoke through its safe Rust API. Production
         // brokers must serialize/await outstanding requests before calling it.
         self.tenants.remove(&handle.id);
+        Ok(())
+    }
+
+
+    // Debug-only real guest regression. The trusted host queues are exercised
+    // directly; this does not expose them to guest code or prove external I/O.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub(crate) fn verify_fault_retains_durable_debt(&mut self, fuel: u64) -> Result<(), Failure> {
+        use crate::durable_lock_queues::ActorKey;
+        let handle = self.admit("retained-debt")?;
+        let peer = self.admit("debt-peer")?;
+        let actor = ActorKey::host_issued(1, 1)?;
+        let waiter = ActorKey::host_issued(2, 1)?;
+        let (running, waiting) = {
+            let queue = &mut self.checked_mut(&handle)?.durable;
+            let (running, _) = queue.enqueue(actor, 1, 1, 16)?;
+            let (waiting, _) = queue.enqueue(waiter, 1, 2, 32)?;
+            if !queue.claim(running)? {
+                return Err("running queue fixture was not claimed".into());
+            }
+            (running, waiting)
+        };
+        if self.invoke(&handle, fuel)? != 1 || self.invoke(&handle, fuel)? != 2
+            || self.invoke(&peer, fuel)? != 1 {
+            return Err("durable debt guest fixture did not initialize".into());
+        }
+        let error = self.invoke(&handle, fuel).expect_err("third guest invocation must trap");
+        let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
+        let mut exhausted = false;
+        while let Some(err) = cause {
+            let message = err.to_string().to_ascii_lowercase();
+            if message.contains("all fuel consumed") || message.contains("out of fuel") {
+                exhausted = true;
+                break;
+            }
+            cause = err.source();
+        }
+        if !exhausted || self.active_tenants() != 2
+            || self.admit("retained-debt").is_ok() || self.admit("extra").is_ok()
+            || self.invoke(&handle, fuel).is_ok() || self.destroy(&handle).is_ok()
+            || self.begin_shutdown(&handle).is_ok() {
+            return Err("fault failed to retain and fence durable debt".into());
+        }
+        {
+            let queue = &mut self.checked_mut(&handle)?.durable;
+            let snapshot = queue.snapshot();
+            if snapshot.accepting || snapshot.entries != 2 || snapshot.bytes != 48
+                || snapshot.running_actors != 1
+                || queue.enqueue(waiter, 2, 3, 1).is_ok()
+                || queue.claim(waiting).is_ok() || queue.cancel_head(running).is_ok() {
+                return Err("fault changed queue accounting or reopened admission".into());
+            }
+            if queue.finish(running)? != Some(waiting) || queue.finish(running).is_ok() {
+                return Err("running work not settled exactly once".into());
+            }
+        }
+        if self.destroy(&handle).is_ok() || self.invoke(&peer, fuel)? != 2 {
+            return Err("partial settlement released Store or blocked peer".into());
+        }
+        {
+            let queue = &mut self.checked_mut(&handle)?.durable;
+            if queue.cancel_head(waiting)?.is_some() || !queue.drained() {
+                return Err("trusted queue cleanup did not drain".into());
+            }
+        }
+        self.destroy(&handle)?;
+        let fresh = self.admit("retained-debt")?;
+        {
+            let queue = &mut self.checked_mut(&fresh)?.durable;
+            let (current, _) = queue.enqueue(actor, 1, 1, 16)?;
+            if queue.claim(running).is_ok() || queue.finish(running).is_ok()
+                || queue.cancel_head(waiting).is_ok() || !queue.claim(current)? {
+                return Err("stale queue ticket crossed generation".into());
+            }
+            queue.finish(current)?;
+        }
+        if self.invoke(&handle, fuel).is_ok() || self.invoke(&fresh, fuel)? != 1 {
+            return Err("old tenant handle crossed generation".into());
+        }
+        self.begin_shutdown(&fresh)?;
+        self.destroy(&fresh)?;
+        self.begin_shutdown(&peer)?;
+        self.destroy(&peer)?;
+        if self.active_tenants() != 0 {
+            return Err("durable debt fault smoke leaked Stores".into());
+        }
         Ok(())
     }
 
