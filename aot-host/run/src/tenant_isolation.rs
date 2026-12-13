@@ -48,6 +48,7 @@ enum Phase {
 const MAX_TENANT_POOLS: usize = 4;
 const MAX_TENANT_POOL_BYTES: usize = 64 * 1024;
 const MAX_TENANT_POOL_OBLIGATIONS: usize = 32;
+const MAX_TENANT_PHYSICAL_RECEIPTS: usize = 32;
 
 struct Tenant {
     generation: u64,
@@ -77,6 +78,7 @@ impl Tenant {
     fn has_ownership_debt(&self) -> bool {
         !self.durable.ownership_empty() || !self.completions.is_empty() ||
         self.pooled.snapshot().map_or(true, |s| s.handlers != 0 || s.work != 0 || s.io_bytes != 0 || s.pools.iter().any(|p| p.leased != 0 || p.quarantined != 0)) ||
+        self.pooled.physical_snapshot().map_or(true, |s| s.failed || s.live != 0 || s.cancelled != 0 || s.quarantine != 0) ||
         { #[cfg(unix)] { self.pending_read.is_some() } #[cfg(not(unix))] { false } }
     }
     fn ownership_drained(&self) -> bool {
@@ -220,8 +222,8 @@ impl TenantRegistry {
         };
         let durable = DurableLockQueues::new(generation, DurableQueueLimits::default())?;
         let completions = CompletionLedger::new(generation, MAX_EXTERNAL_COMPLETIONS)?;
-        let pooled = crate::pool_retirement_registry_v1::Registry::new(MAX_TENANT_POOLS, MAX_TENANT_POOL_BYTES,
-            MAX_TENANT_POOL_OBLIGATIONS, MAX_TENANT_POOL_BYTES).map_err(|_| "tenant pool registry initialization failed")?;
+        let pooled = crate::pool_retirement_registry_v1::Registry::new_with_physical_capacity(MAX_TENANT_POOLS, MAX_TENANT_POOL_BYTES,
+            MAX_TENANT_POOL_OBLIGATIONS, MAX_TENANT_POOL_BYTES, MAX_TENANT_PHYSICAL_RECEIPTS).map_err(|_| "tenant pool registry initialization failed")?;
         self.tenants.insert(id.to_string(), Tenant {
             generation,
             identity,
