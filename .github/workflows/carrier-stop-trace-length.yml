@@ -6,6 +6,7 @@ on:
       - formal/CarrierStopTraceLength.smt2
       - verification/carrier_stop_trace_length.py
       - verification/bounded_stop_trace_lengths.py
+      - verification/check_stop_removal_attribution.py
       - .github/workflows/carrier-stop-trace-length.yml
   push:
     branches: [main]
@@ -14,6 +15,7 @@ on:
       - formal/CarrierStopTraceLength.smt2
       - verification/carrier_stop_trace_length.py
       - verification/bounded_stop_trace_lengths.py
+      - verification/check_stop_removal_attribution.py
       - .github/workflows/carrier-stop-trace-length.yml
   workflow_dispatch:
 permissions:
@@ -42,5 +44,8 @@ jobs:
           test "$(git hash-object verification/bounded_stop_trace_lengths.py)" = 9b510a7be36255196a08c501c3dc4a97ffe5a3ec
           python3 -I verification/bounded_stop_trace_lengths.py
           python3 -I -O verification/bounded_stop_trace_lengths.py
+          test "$(git hash-object verification/check_stop_removal_attribution.py)" = 1c2a4e7b54dfab90ef92525ebb472ecf57afc0ec
+          python3 -I verification/check_stop_removal_attribution.py
+          python3 -I -O verification/check_stop_removal_attribution.py
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

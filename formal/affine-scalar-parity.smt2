@@ -1,0 +1,43 @@
+(set-logic QF_BV)
+; Reference semantics for the two ordinary static wrapper functions.
+; No proof of the producer or native emitted instructions.
+(declare-const x (_ BitVec 64))
+(define-fun wide ((a (_ BitVec 64))) (_ BitVec 66) ((_ sign_extend 2) a))
+(define-fun fit ((a (_ BitVec 66))) Bool (= a (wide ((_ extract 63 0) a))))
+(define-fun p4 () (_ BitVec 66) (bvshl (wide x) (_ bv2 66)))
+(define-fun p2 () (_ BitVec 66) (bvshl (wide x) (_ bv1 66)))
+(define-fun a4 () (_ BitVec 66) (bvadd p4 (_ bv2 66)))
+(define-fun a2 () (_ BitVec 66) (bvadd p2 (_ bv1 66)))
+(define-fun range4 () Bool (and (bvsge x #xe000000000000000) (bvsle x #x1fffffffffffffff)))
+(define-fun range2 () Bool (and (bvsge x #xc000000000000000) (bvsle x #x3fffffffffffffff)))
+; 4*x fits precisely in this signed input interval.
+(push)
+(assert (distinct (fit p4) range4))
+(check-sat)
+(pop)
+; 2*x fits precisely in this signed input interval.
+(push)
+(assert (distinct (fit p2) range2))
+(check-sat)
+(pop)
+; Bias cannot overflow after a successful multiplication in either wrapper.
+(push)
+(assert (or (and (fit p4) (not (fit a4))) (and (fit p2) (not (fit a2)))))
+(check-sat)
+(pop)
+; 64-bit result bits equal the widened exact result when both steps fit.
+(push)
+(assert (or (and (fit p4) (distinct (wide (bvadd (bvshl x (_ bv2 64)) (_ bv2 64))) a4)) (and (fit p2) (distinct (wide (bvadd (bvshl x (_ bv1 64)) (_ bv1 64))) a2))))
+(check-sat)
+(pop)
+; Sensitivity: ordinary wrapping arithmetic yields a value instead of a trap.
+(push)
+(assert (not (fit p4)))
+(assert (distinct (wide (bvadd (bvshl x (_ bv2 64)) (_ bv2 64))) a4))
+(check-sat)
+(pop)
+(push)
+(assert (= x #x7fffffffffffffff))
+(assert (not (fit p2)))
+(check-sat)
+(pop)

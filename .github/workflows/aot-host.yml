@@ -52,6 +52,67 @@ jobs:
         run: rustc --version && cargo --version && rustup show active-toolchain
       - name: Build trusted AOT precompiler
         run: cargo test --locked --manifest-path aot-host/precompile/Cargo.toml
+      - name: Check memoryless scalar profile without publishing native artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/memoryless-profile.test.mjs tests/memoryless-static-wrapper.test.mjs
+          cargo build --locked --manifest-path aot-host/precompile/Cargo.toml --bin oreslang-aot-build
+          builder="$PWD/aot-host/precompile/target/debug/oreslang-aot-build"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          node tests/memoryless-profile.test.mjs --emit "$tmp"
+          node tests/memoryless-static-wrapper.test.mjs --emit "$tmp"
+          cd "$tmp"
+          for name in scalar overflow wrapper_reuse budget_functions_ok budget_types_ok budget_body_ok budget_module_ok budget_locals_ok; do
+            pin="$(sha256sum "$name.wasm" | cut -d ' ' -f 1)"
+            output="$("$builder" --check-memoryless-i64-v1 "$name.wasm" "$pin")"
+            grep -Fx 'memoryless_scalar_profile_checked=true' <<< "$output"
+            grep -Fx "wasm_sha256=$pin" <<< "$output"
+          done
+          for name in memory table missing_panic extra_export immutable_panic nonzero_panic wrong_panic_type extra_global wrong_main_type wrapper_import wrapper_start wrapper_extra_global wrapper_wrong_signature budget_functions_over budget_types_over budget_body_over budget_module_over budget_locals_over; do
+            pin="$(sha256sum "$name.wasm" | cut -d ' ' -f 1)"
+            if "$builder" --check-memoryless-i64-v1 "$name.wasm" "$pin"; then
+              echo "memoryless profile accepted $name" >&2
+              exit 1
+            fi
+          done
+          if "$builder" --check-memoryless-i64-v1 scalar.wasm "$(printf '0%.0s' {1..64})"; then
+            echo "memoryless profile accepted incorrect digest" >&2
+            exit 1
+          fi
+          # Check-only validation cannot publish any native executable artifact.
+          test -z "$(find . -maxdepth 1 -type f ! -name '*.wasm' -print -quit)"
+      - name: Execute native memoryless outcomes against the same reference fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/memoryless-outcomes.test.mjs
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          node tests/memoryless-outcomes.test.mjs --emit "$tmp"
+          ATTO_MEMORYLESS_FIXTURES="$tmp" cargo test --locked --manifest-path aot-host/precompile/Cargo.toml native_memoryless_outcomes -- --ignored --nocapture
+      - name: Qualify pinned public Atto source compiler across Wasm ESM and native Wasmtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tests/source-parity-receipt.test.mjs
+          node tests/check-atto-source-parity.mjs --self-test
+          producer=8a6aa4a9821c222ea245f22c15b6e82cea42fd08
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir "$tmp/producer" "$tmp/artifacts"
+          # Public producer only. No private tree export or cross-org token.
+          git -C "$tmp/producer" init -q
+          GIT_TERMINAL_PROMPT=0 git -C "$tmp/producer" -c credential.helper= fetch --no-tags --depth=1 https://github.com/atto-lang/atto-source.rs.git "$producer"
+          git -C "$tmp/producer" checkout --detach FETCH_HEAD
+          test "$(git -C "$tmp/producer" rev-parse HEAD)" = "$producer"
+          test -z "$(git -C "$tmp/producer" status --porcelain)"
+          echo "ATTO_PRODUCER_HEAD=$producer"
+          echo "ATTO_PRODUCER_TREE=$(git -C "$tmp/producer" rev-parse 'HEAD^{tree}')"
+          cargo +1.96.0 build --locked --manifest-path "$tmp/producer/Cargo.toml" --bin attoc --target-dir "$tmp/target"
+          node tests/check-atto-source-parity.mjs "$tmp/target/debug/attoc" "$tmp/artifacts" "$producer"
+          ATTO_SOURCE_PRODUCER="$producer" ATTO_SOURCE_FIXTURES="$tmp/artifacts" cargo test --locked --manifest-path aot-host/precompile/Cargo.toml native_atto_source_outcomes -- --ignored --nocapture
       - name: Build compiler-free AOT runner
         run: cargo check --locked --manifest-path aot-host/run/Cargo.toml
       - name: Run native Wasmtime tenant-registry unit tests

@@ -1,0 +1,1 @@
+fnc main() -> int { return undefined_fixture_callable(1); }
