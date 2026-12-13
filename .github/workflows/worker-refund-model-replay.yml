@@ -1,0 +1,49 @@
+name: Worker-slot and durable-refund canonical abstract models
+on:
+  pull_request:
+    paths: ['formal/WorkerSlotIdentityInductionV1.smt2', 'formal/RefundDurableReceipt.smt2', 'formal/replay_worker_refund_models.rs', 'verification/install-pinned-z3-worker.sh', '.github/workflows/worker-refund-model-replay.yml']
+  push:
+    branches: [main]
+    paths: ['formal/WorkerSlotIdentityInductionV1.smt2', 'formal/RefundDurableReceipt.smt2', 'formal/replay_worker_refund_models.rs', 'verification/install-pinned-z3-worker.sh', '.github/workflows/worker-refund-model-replay.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [worker, refund]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact repository source and pinned canonical models
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          MODEL: ${{ matrix.model }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object formal/WorkerSlotIdentityInductionV1.smt2)" = 0531ec365c73c19afda5734fa87637e327e2eba2
+          test "$(git hash-object formal/RefundDurableReceipt.smt2)" = 1e1b4e6ab709061ad08e10b465edcdd35c63da7e
+          if [ "$MODEL" = worker ]; then
+            bash verification/install-pinned-z3-worker.sh "$RUNNER_TEMP/pinned-z3"
+            export PATH="$RUNNER_TEMP/pinned-z3:$PATH"
+          else
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends z3
+          fi
+          z3 --version
+          rustc --edition=2021 -D warnings --test formal/replay_worker_refund_models.rs -o "$RUNNER_TEMP/tests"
+          "$RUNNER_TEMP/tests"
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" formal/replay_worker_refund_models.rs -o "$RUNNER_TEMP/model"
+            "$RUNNER_TEMP/model" "$MODEL"
+          done
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
