@@ -15,6 +15,7 @@ impl State {
     fn rank(self) -> i32 {
         2*self.q+self.r+self.d+self.o+self.w+self.p+if self.returned {0} else {1}
     }
+    fn shortest_rank(self) -> i32 { self.rank()-self.q.min(self.p) }
     fn physical(self) -> bool { self.q+self.r+self.d+self.o+self.w+self.p == 0 }
     fn edges(self) -> [(bool, State); 9] {
         let s = self;
@@ -38,6 +39,7 @@ fn main() {
     let mut kinds=[0u64;9];
     let mut tight_profiles=0u64;
     let mut max_rank=0;
+    let mut exact_paths=0u64;
     for a in 0i32..=8 {
         for capacity in 1i32..=4 {
             for carriers in 1i32..=4 {
@@ -70,20 +72,33 @@ fn main() {
                                                     kinds[index]+=1;
                                                     assert!(t.valid(a,capacity,carriers),"invariant: {s:?} -> {t:?}");
                                                     assert_eq!(rank-t.rank(),if index==0{2}else{1},"rank decrement: {s:?} -> {t:?}");
+                                                    assert!((0..=1).contains(&(s.shortest_rank()-t.shortest_rank())),"shortest rank");
                                                     assert!(!s.physical()||t.physical(),"physical stability");
                                                     assert!(!returned||t.returned,"return stability");
                                                     assert!(t.q<=q,"late publication");
                                                 }
-                                                // Select a claim-free enabled successor to attain the exact bound.
-                                                let mut cursor=s;
-                                                let mut length=0;
-                                                while cursor.rank()>0 {
-                                                    cursor=cursor.edges().iter().skip(1).find(|e|e.0)
-                                                        .expect("constructive unit-decrement successor").1;
-                                                    length+=1;
-                                                    assert!(length<=rank,"constructive path exceeded rank");
+                                                // Construct each attainable length R-k by k claims then unit steps.
+                                                for k in 0..=s.q.min(s.p) {
+                                                    let mut cursor=s;
+                                                    let mut length=0;
+                                                    for _ in 0..k {
+                                                        let (enabled,next)=cursor.edges()[0];
+                                                        assert!(enabled);
+                                                        cursor=next;
+                                                        length+=1;
+                                                    }
+                                                    while cursor.rank()>0 {
+                                                        let next=cursor.edges().iter().skip(1).find(|e|e.0)
+                                                            .expect("constructive unit-decrement successor").1;
+                                                        assert_eq!(next.rank(),cursor.rank()-1);
+                                                        cursor=next;
+                                                        length+=1;
+                                                        assert!(length<=rank,"constructive path exceeded rank");
+                                                    }
+                                                    assert!(cursor.physical()&&cursor.returned);
+                                                    assert_eq!(length,rank-k,"constructive exact length: {s:?}");
+                                                    exact_paths+=1;
                                                 }
-                                                assert_eq!(length,rank,"constructive exact length: {s:?}");
                                             }
                                         }
                                     }
@@ -100,5 +115,7 @@ fn main() {
     assert_eq!((states,transitions,returned_not_physical),(255826,995310,35716),"enumeration census");
     assert!(kinds.iter().all(|&n|n>0),"transition coverage");
     assert_eq!((tight_profiles,max_rank),(144,21));
+    assert_eq!(exact_paths,332372);
+    println!("STOP_EXACT_INTERVAL_PASS paths=332372 ABSTRACT_ONLY");
     println!("BOUNDED_STOP_PASS states={states} transitions={transitions} returned_not_physical={returned_not_physical} tight_profiles={tight_profiles} max_rank={max_rank} kinds={kinds:?} ABSTRACT_ONLY");
 }

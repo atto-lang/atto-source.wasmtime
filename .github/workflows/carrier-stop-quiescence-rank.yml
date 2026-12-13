@@ -1,10 +1,10 @@
 name: Carrier STOP quiescence ranking
 on:
   pull_request:
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/CarrierStopTraceInterval.smt2', 'verification/carrier_stop_rank_mutations.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   push:
     branches: [main]
-    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'verification/carrier_stop_rank_mutations.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
+    paths: ['formal/CarrierStopQuiescenceRank.smt2', 'formal/CarrierStopExactLength.smt2', 'formal/CarrierStopTraceInterval.smt2', 'verification/carrier_stop_rank_mutations.rs', 'verification/bounded_stop.rs', 'verification/carrier_stop_exact_length_mutations.rs', '.github/workflows/carrier-stop-quiescence-rank.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,7 +36,7 @@ jobs:
           "$RUNNER_TEMP/stop-rank-debug"
           rustc --edition=2021 -D warnings -C opt-level=3 verification/carrier_stop_rank_mutations.rs -o "$RUNNER_TEMP/stop-rank-release"
           "$RUNNER_TEMP/stop-rank-release"
-          test "$(git hash-object verification/bounded_stop.rs)" = c27a9d45beb40020c22b80b7311589d2b597b4d4
+          test "$(git hash-object verification/bounded_stop.rs)" = 74b18df7b7f631b2ecc7b46f824690da9efdc346
           rustc --edition=2021 -D warnings -C opt-level=0 verification/bounded_stop.rs -o "$RUNNER_TEMP/stop-bounded-debug"
           "$RUNNER_TEMP/stop-bounded-debug"
           rustc --edition=2021 -D warnings -C opt-level=3 verification/bounded_stop.rs -o "$RUNNER_TEMP/stop-bounded-release"
@@ -51,5 +51,9 @@ jobs:
           "$RUNNER_TEMP/stop-length-debug"
           rustc --edition=2021 -D warnings -C opt-level=3 verification/carrier_stop_exact_length_mutations.rs -o "$RUNNER_TEMP/stop-length-release"
           "$RUNNER_TEMP/stop-length-release"
+          test "$(git hash-object formal/CarrierStopTraceInterval.smt2)" = f166af745724139190c167d17073c979c76b70f3
+          timeout 60s z3 -smt2 formal/CarrierStopTraceInterval.smt2 > "$RUNNER_TEMP/stop-interval.log" 2> "$RUNNER_TEMP/stop-interval.err"
+          test ! -s "$RUNNER_TEMP/stop-interval.err"
+          { for i in {1..5}; do echo unsat; done; for i in {1..2}; do echo sat; done; } | diff - "$RUNNER_TEMP/stop-interval.log"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
