@@ -1,0 +1,112 @@
+name: Checked i64 reassociation mathematical parity
+on:
+  pull_request:
+    paths: ['formal/CheckedI64Reassociation.smt2', 'formal/CheckedI64MulReassociation.smt2', 'formal/checked-i32-scalar-strength-reduction.smt2', 'formal/checked-i32-strength-reduction-intervals.smt2', 'formal/checked-i32-strength-reduction-exact-guard.smt2', 'formal/checked-i32-signed-scale-exact-guard.smt2', 'formal/checked-i64-signed-scale-exact-guard.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation-parity.yml']
+  push:
+    branches: [main]
+    paths: ['formal/CheckedI64Reassociation.smt2', 'formal/CheckedI64MulReassociation.smt2', 'formal/checked-i32-scalar-strength-reduction.smt2', 'formal/checked-i32-strength-reduction-intervals.smt2', 'formal/checked-i32-strength-reduction-exact-guard.smt2', 'formal/checked-i32-signed-scale-exact-guard.smt2', 'formal/checked-i64-signed-scale-exact-guard.smt2', 'verification/checked_i64_reassociation_reference.cpp', '.github/workflows/checked-i64-reassociation-parity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  abstract-proof-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source revision and pinned proof identities
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object formal/CheckedI64Reassociation.smt2)" = a3b5c583d47e310bd77019fa1f39abc7a61c405e
+          test "$(git hash-object formal/CheckedI64MulReassociation.smt2)" = 1efeb693946612d312b55ace09e2c1abff8a71c8
+      - name: Execute shared Forge checked-addition native reference (host only)
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/checked_i64_reassociation_reference.cpp)" = 42a87b6fc30f756abef7f30e6cb1cecf4e8fef71
+          g++ --version
+          printf '%s\n' 'REASSOCIATION_REFERENCE_PASS i8 cases=16777216 erase=1398016 introduce=1398016 final_only=1398016 ordinal=2796288' 'REASSOCIATION_REFERENCE_PASS i64 cases=103375 erase=8698 introduce=8676 final_only=8698 ordinal=17052' > "$RUNNER_TEMP/reference.expected"
+          for opt in 0 2; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all verification/checked_i64_reassociation_reference.cpp -o "$RUNNER_TEMP/reference-$opt"
+            "$RUNNER_TEMP/reference-$opt" | tee "$RUNNER_TEMP/reference-$opt.log"
+            diff -u "$RUNNER_TEMP/reference.expected" "$RUNNER_TEMP/reference-$opt.log"
+          done
+          echo HOST_REFERENCE_ONLY_NOT_WASMTIME_GUEST
+      - name: Install distribution solver and record identity
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          dpkg-query -W z3
+          sha256sum "$(command -v z3)"
+      - name: Replay mathematical obligations
+        run: |
+          set -euo pipefail
+          timeout 60s z3 formal/CheckedI64Reassociation.smt2 > "$RUNNER_TEMP/add.log" 2> "$RUNNER_TEMP/add.err"
+          timeout 60s z3 formal/CheckedI64MulReassociation.smt2 > "$RUNNER_TEMP/mul.log" 2> "$RUNNER_TEMP/mul.err"
+          test ! -s "$RUNNER_TEMP/add.err"
+          test ! -s "$RUNNER_TEMP/mul.err"
+          printf '%s\n' unsat unsat unsat unsat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/add.log"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/mul.log"
+          python3 - <<'PY'
+          from pathlib import Path
+          import subprocess
+          cases = {
+              "CheckedI64Reassociation.smt2": [
+                  ("omit-left-prefix", "(ite (not (fits left-prefix)) 1", "(ite false 1", 1, 1),
+                  ("omit-right-prefix", "(ite (not (fits right-prefix)) 1", "(ite false 1", 1, 1),
+                  ("omit-total-overflow", "(ite (not (fits total)) 2 0)", "0", 3, 2),
+              ],
+              "CheckedI64MulReassociation.smt2": [
+                  ("omit-left-prefix", "(ite (not (fits p)) 1", "(ite false 1", 1, 1),
+                  ("omit-right-prefix", "(ite (not (fits q)) 1", "(ite false 1", 1, 1),
+                  ("omit-total-overflow", "(ite (not (fits t)) 2 0)", "0", 4, 2),
+              ],
+          }
+          for model, mutations in cases.items():
+              source = (Path("formal") / model).read_text(encoding="utf-8")
+              for name, old, new, query, occurrences in mutations:
+                  if source.count(old) != occurrences:
+                      raise SystemExit(f"{model}/{name}: unexpected mutation anchor count")
+                  result = subprocess.run(["z3", "-in", "-smt2"], input=source.replace(old, new), check=True, capture_output=True, text=True, timeout=60)
+                  answers = result.stdout.split()
+                  if result.stderr or len(answers) != 10 or any(a not in ("sat", "unsat") for a in answers) or answers[query] != "sat":
+                      raise SystemExit(f"{model}/{name}: missing counterexample: {result.stdout!r} / {result.stderr!r}")
+                  print(f"REASSOCIATION_MUTANT_DETECTED {model}/{name} query={query + 1}")
+          print("REASSOCIATION_MUTATION_PASS mutants=6")
+          PY
+          test "$(git hash-object formal/checked-i32-scalar-strength-reduction.smt2)" = 545d214bbb1137d03b45792901889ad7e9019d33
+          timeout 60s z3 formal/checked-i32-scalar-strength-reduction.smt2 > "$RUNNER_TEMP/i32-shift.log" 2> "$RUNNER_TEMP/i32-shift.err"
+          test ! -s "$RUNNER_TEMP/i32-shift.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/i32-shift.log"
+          echo 'ABSTRACT_I32_STRENGTH_REDUCTION_ONLY 33 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i32-strength-reduction-intervals.smt2)" = dd9f4fd54942437426de3c5de5a5d5edde2e8a01
+          timeout 60s z3 formal/checked-i32-strength-reduction-intervals.smt2 > "$RUNNER_TEMP/shift-interval.log" 2> "$RUNNER_TEMP/shift-interval.err"
+          test ! -s "$RUNNER_TEMP/shift-interval.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/shift-interval.log"
+          test "$(git hash-object formal/checked-i32-strength-reduction-exact-guard.smt2)" = 78f6556f15ac23bf7f1f64b62483b678bd3dacaf
+          timeout 60s z3 formal/checked-i32-strength-reduction-exact-guard.smt2 > "$RUNNER_TEMP/exact-guard.log" 2> "$RUNNER_TEMP/exact-guard.err"
+          test ! -s "$RUNNER_TEMP/exact-guard.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/exact-guard.log"
+          echo 'ABSTRACT_I32_EXACT_GUARD_ONLY 34 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i32-signed-scale-exact-guard.smt2)" = 91495a20fe567b08449c166bb984aa22b32c8ab4
+          timeout 60s z3 formal/checked-i32-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-32.log" 2> "$RUNNER_TEMP/signed-scale-32.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-32.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-32.log"
+          echo 'ABSTRACT_I32_SIGNED_SCALE_ONLY 66 outcomes; NOT_BACKEND_CERTIFIED'
+          test "$(git hash-object formal/checked-i64-signed-scale-exact-guard.smt2)" = fea14ed651c9805cb8c54a0dc0e3ed3ec0fba53f
+          timeout 60s z3 formal/checked-i64-signed-scale-exact-guard.smt2 > "$RUNNER_TEMP/signed-scale-64.log" 2> "$RUNNER_TEMP/signed-scale-64.err"
+          test ! -s "$RUNNER_TEMP/signed-scale-64.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/signed-scale-64.log"
+          echo 'ABSTRACT_I64_SIGNED_SCALE_ONLY 130 outcomes; NOT_BACKEND_CERTIFIED'
+          git diff --exit-code HEAD --
+          echo 'ABSTRACT_I64_REASSOCIATION_ONLY 20 outcomes; NOT_BACKEND_CERTIFIED'
