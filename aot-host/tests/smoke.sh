@@ -260,6 +260,13 @@ if [[ "$tenant_result" != "wasmtime_tenant_store_isolation=ok" ]]; then
 fi
 # Unlike an individual Wasmtime out-of-fuel call, this compiled-guest test
 # makes repeated successful calls and proves the logical budget is conserved.
+fault_result="$("$runner" --tenant-invocation-fault-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
+test "$fault_result" = "wasmtime_tenant_invocation_faults=ok stages=6 corrupt_balances=3 invalid_requests=3"
+echo "$fault_result"
+if "$release_runner" --tenant-invocation-fault-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin" > "$tmp/fault-release.stdout" 2> "$tmp/fault-release.stderr"; then
+  echo "release runner executed fault smoke" >&2; exit 1
+fi
+grep -q 'AOT execution is disabled unless' "$tmp/fault-release.stderr"
 conserve_result="$("$runner" --tenant-fuel-conservation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
 if [[ "$conserve_result" != "wasmtime_tenant_fuel_conservation=ok" ]]; then
   echo "Wasmtime tenant lifetime fuel conservation failed: $conserve_result" >&2
@@ -377,5 +384,29 @@ if "$runner" --tenant-fuel-starvation-smoke "$tmp/tenant-fuel-starvation.cwasm" 
   echo "fuel smoke accepted an incorrect AOT digest" >&2
   exit 1
 fi
+
+# Run destructive Drop probes only in isolated child processes. Require
+# SIGABRT and the specific guard marker, never an unrelated trap or timeout.
+python3 - "$runner" "$tmp/tenant-fuel-starvation.cwasm" "$spin_pin" <<'PY'
+import resource
+import signal
+import subprocess
+import sys
+
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+runner, artifact, pin = sys.argv[1:]
+for mode in ("receipt", "claimed", "waiting", "drained", "idle"):
+    result = subprocess.run([runner, f"--tenant-drop-{mode}-smoke", artifact, pin, "1000000"],
+                            capture_output=True, text=True, timeout=15)
+    if mode in ("receipt", "claimed", "waiting"):
+        assert result.returncode == -signal.SIGABRT, (mode, result.returncode, result.stderr)
+        assert f"TENANT_REGISTRY_DROP_ENTER mode={mode}" in result.stderr, (mode, result.stderr)
+        assert "TENANT_REGISTRY_DROP_RETURNED" not in result.stdout, mode
+    else:
+        assert result.returncode == 0, (mode, result.returncode, result.stderr)
+        assert "TENANT_REGISTRY_DROP_RETURNED" in result.stdout, mode
+        assert "TENANT_REGISTRY_DROP_ENTER" in result.stderr, mode
+print("TENANT_REGISTRY_DROP_PASS fail_stop=3 clean=2")
+PY
 
 echo 'AOT smoke: positive scalars, strict policy negatives, tenant store/memory-growth/fuel isolation and release-mode denial passed'
