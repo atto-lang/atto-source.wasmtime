@@ -21,7 +21,7 @@ use wasmtime::{Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder}
 
 type Failure = Box<dyn Error>;
 const MAX_TENANTS: usize = 32;
-use crate::tenant_fuel::{MAX_FUEL, admitted_call_fuel, debit_used_fuel};
+use crate::tenant_fuel::{MAX_FUEL, admitted_call_fuel, checked_initial_fuel, debit_used_fuel};
 const GUEST_MEMORY_BYTES: usize = 2 * 65536;
 
 // Private Arc identity cannot be reconstructed from an untrusted tenant ID
@@ -160,7 +160,7 @@ impl TenantRegistry {
         store.set_fuel(self.initial_fuel)?;
         let instance = Instance::new(&mut store, &self.module, &[])?;
         // Preserve any instantiation charge instead of assigning fresh fuel.
-        let remaining_fuel = store.get_fuel()?;
+        let remaining_fuel = checked_initial_fuel(self.initial_fuel, store.get_fuel()?)?;
         let identity = Arc::new(());
         let handle = TenantHandle {
             id: id.to_string(),
@@ -193,6 +193,15 @@ impl TenantRegistry {
     }
 
     pub fn invoke(&mut self, handle: &TenantHandle, fuel: u64) -> Result<i64, Failure> {
+        self.invoke_with_checkpoint(handle, fuel, |_| Ok(()))
+    }
+
+    // Private synchronous checkpoint hook. The ordinary path is a no-op;
+    // only the gated development smoke below supplies injected failures.
+    fn invoke_with_checkpoint(
+        &mut self, handle: &TenantHandle, fuel: u64,
+        mut checkpoint: impl FnMut(u8) -> Result<(), Failure>,
+    ) -> Result<i64, Failure> {
         // Validate before looking up a tenant; invalid host requests never
         // consume another tenant's quota.
         if !(1..=MAX_FUEL).contains(&fuel) {
@@ -207,12 +216,18 @@ impl TenantRegistry {
         // '?' directly on set_fuel or get_typed_func outside the closure:
         // doing so skips the Store retirement below.
         let outcome = (|| -> Result<i64, Failure> {
+            checkpoint(0)?;
             let granted = admitted_call_fuel(tenant.remaining_fuel, fuel)?;
+            checkpoint(1)?;
             tenant.store.set_fuel(granted)?;
+            checkpoint(2)?;
             let main = tenant.instance
                 .get_typed_func::<(), i64>(&mut tenant.store, "main")?;
+            checkpoint(3)?;
             let output = main.call(&mut tenant.store, ())?;
+            checkpoint(4)?;
             let unused = tenant.store.get_fuel()?;
+            checkpoint(5)?;
             debit_used_fuel(&mut tenant.remaining_fuel, granted, unused)?;
             Ok(output)
         })();
@@ -225,6 +240,78 @@ impl TenantRegistry {
             self.tenants.remove(&handle.id);
         }
         outcome
+    }
+
+    // Exercise the actual registry retirement path using an already admitted
+    // counter AOT fixture. No hook is exposed to guests or ordinary callers.
+    #[cfg(all(oreslang_debug_cargo_profile, debug_assertions, feature = "insecure-dev-caller-pin"))]
+    pub fn invocation_fault_smoke(&mut self, fuel: u64) -> Result<(), Failure> {
+        let peer = self.admit("fault-peer")?;
+        if self.invoke(&peer, fuel)? != 1 {
+            return Err("fault smoke requires counter guest".into());
+        }
+        for stage in 0_u8..6 {
+            let old = self.admit("fault-target")?;
+            let before = self.checked_mut(&peer)?.remaining_fuel;
+            let mut visited = Vec::new();
+            let result = self.invoke_with_checkpoint(&old, fuel, |at| {
+                visited.push(at);
+                if at == stage { Err("injected invocation checkpoint".into()) }
+                else { Ok(()) }
+            });
+            match result {
+                Err(e) if e.to_string() == "injected invocation checkpoint" => (),
+                _ => return Err("wrong fault result".into()),
+            }
+            if visited != (0..=stage).collect::<Vec<_>>() ||
+                self.active_tenants() != 1 ||
+                self.checked_mut(&peer)?.remaining_fuel != before ||
+                self.invoke(&old, fuel).is_ok() {
+                return Err("fault retirement, ordering or peer isolation failed".into());
+            }
+            let fresh = self.admit("fault-target")?;
+            if fresh.generation == old.generation ||
+                self.invoke(&old, fuel).is_ok() ||
+                self.invoke(&fresh, fuel)? != 1 ||
+                self.invoke(&peer, fuel)? != i64::from(stage) + 2 {
+                return Err("fault smoke stale identity or counter isolation failed".into());
+            }
+            self.begin_shutdown(&fresh)?;
+            self.destroy(&fresh)?;
+        }
+        // Corrupt logical balances directly, then exercise the real public
+        // invoke path rather than satisfying an injected error predicate.
+        for balance in [0, MAX_FUEL + 1, u64::MAX] {
+            let old = self.admit("fault-target")?;
+            self.checked_mut(&old)?.remaining_fuel = balance;
+            let expected = if balance == 0 { "tenant fuel exhausted" }
+                           else { "invalid tenant lifetime fuel balance" };
+            let before = self.checked_mut(&peer)?.remaining_fuel;
+            match self.invoke(&old, fuel) {
+                Err(e) if e.to_string() == expected => (),
+                _ => return Err("wrong corrupt-balance result".into()),
+            }
+            if self.active_tenants() != 1 ||
+                self.checked_mut(&peer)?.remaining_fuel != before ||
+                self.invoke(&old, fuel).is_ok() {
+                return Err("corrupt balance retirement failed".into());
+            }
+        }
+        let before = self.checked_mut(&peer)?.remaining_fuel;
+        for invalid in [0, MAX_FUEL + 1, u64::MAX] {
+            if self.invoke(&peer, invalid).is_ok() ||
+                self.checked_mut(&peer)?.remaining_fuel != before ||
+                self.active_tenants() != 1 {
+                return Err("invalid request changed live tenant".into());
+            }
+        }
+        if self.invoke(&peer, fuel)? != 8 {
+            return Err("peer counter corrupted".into());
+        }
+        self.begin_shutdown(&peer)?;
+        self.destroy(&peer)?;
+        if self.active_tenants() != 0 { return Err("fault smoke leaked stores".into()); }
+        Ok(())
     }
 
     pub fn begin_shutdown(&mut self, handle: &TenantHandle) -> Result<(), Failure> {
@@ -361,5 +448,33 @@ mod tests {
         assert!(!(1..=MAX_FUEL).contains(&0));
         // The real Wasmtime multi-Store proof lives in smoke.sh; constants
         // alone do not demonstrate memory separation or native execution.
+    }
+
+    #[test]
+    fn tenant_id_unicode_scalar_refinement_against_independent_ascii_oracle() {
+        fn oracle(id: &str) -> bool {
+            !id.is_empty() && id.len() <= 128 && id != "." && id != ".." &&
+                id.chars().all(|c| matches!(c as u32, 48..=57 | 65..=90 | 97..=122 | 45 | 46 | 95))
+        }
+        let mut cases = 0_u64;
+        for n in 0..=0xffff {
+            if let Some(c) = char::from_u32(n) {
+                for id in [c.to_string(), format!("a{c}"), format!("{c}a")] {
+                    assert_eq!(valid_tenant_id(&id), oracle(&id), "{id:?}");
+                    cases += 1;
+                }
+            }
+        }
+        for n in 0..=130 {
+            let id = "a".repeat(n);
+            assert_eq!(valid_tenant_id(&id), oracle(&id));
+            cases += 1;
+        }
+        for id in ["..", "...", ".a", "a.", "a..", "../a", "a/b", "a\\b", "a\n", "a\r", "a\u{2028}", "a\u{2029}", "😀"] {
+            assert_eq!(valid_tenant_id(id), oracle(id));
+            cases += 1;
+        }
+        assert_eq!(cases, (65536 - 2048) * 3 + 131 + 13);
+        println!("native tenant ID scalar cases: {cases}");
     }
 }

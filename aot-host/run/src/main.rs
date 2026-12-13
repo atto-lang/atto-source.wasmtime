@@ -32,7 +32,8 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  let growth_smoke=all_args.first().map(String::as_str)==Some("--tenant-memory-growth-smoke");
  let fuel_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-starvation-smoke");
  let conserve_smoke=all_args.first().map(String::as_str)==Some("--tenant-fuel-conservation-smoke");
- let args=if tenant_smoke || growth_smoke || fuel_smoke || conserve_smoke {&all_args[1..]} else {&all_args[..]};
+ let fault_smoke=all_args.first().map(String::as_str)==Some("--tenant-invocation-fault-smoke");
+ let args=if tenant_smoke || growth_smoke || fuel_smoke || conserve_smoke || fault_smoke {&all_args[1..]} else {&all_args[..]};
  if args.len()!=2 && args.len()!=3{
   return Err("usage (insecure debug only): run-aot LOCAL.cwasm INSECURE_DEV_SHA256 [FUEL]".into());
  }
@@ -63,6 +64,12 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  // A guest-supplied pin or self-reported manifest is never sufficient.
  let module=unsafe{Module::deserialize(&engine,&bytes)?};
  profile::check_abi(&module)?;
+ if fault_smoke {
+  let mut registry=tenant_isolation::TenantRegistry::new(engine,module,2)?;
+  registry.invocation_fault_smoke(fuel)?;
+  println!("wasmtime_tenant_invocation_faults=ok stages=6 corrupt_balances=3 invalid_requests=3");
+  return Ok(());
+ }
  if conserve_smoke {
   // This fixture has a finite, small *lifetime* fuel budget. Host calls each
   // request a larger allowance; a buggy set_fuel(requested) on every call
