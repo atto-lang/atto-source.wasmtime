@@ -604,6 +604,19 @@ impl TenantRegistry {
                     };
                     assert!(pooled_work.request_cancel().map_err(|_| "request pool cancellation")?);
                     pooled_work.run(|b| b[0] = 42).map_err(|_| "physical pool operation")?;
+                    // Enroll independently of pooled callback debt, before worker publication.
+                    let physical = self.checked_mut(&owner)?.pooled.enroll_physical()
+                        .map_err(|_| "enroll physical worker")?.ok_or("physical capacity unavailable")?;
+                    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+                    let (release_tx, release_rx) = std::sync::mpsc::channel();
+                    let worker = std::thread::spawn(move || {
+                        let retained = vec![42u8; 8];
+                        entered_tx.send(()).expect("worker entry");
+                        release_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("worker release");
+                        retained
+                    });
+                    entered_rx.recv_timeout(std::time::Duration::from_secs(10))?;
+                    assert!(self.checked_mut(&owner)?.pooled.cancel_physical(&physical).map_err(|_| "cancel physical intent")?);
                     let foreign = self.register_external(&peer, operation)?;
                     let (ticket, head) = self.checked_mut(&owner)?.durable.enqueue(actor, 1, operation, 8)?;
                     assert!(head);
@@ -654,10 +667,29 @@ impl TenantRegistry {
                     assert!(self.destroy(&owner).is_err());
                     pooled_work.settle(|b, outcome| { assert!(outcome.is_ok()); assert_eq!(b[0], 42); })
                         .map_err(|_| "settle pooled callback")?.map_err(|_| "pooled callback unwind")?;
+                    // Queue, completion, handler and pooled callback are all settled,
+                    // but the worker still owns its independent resource.
+                    assert!(self.checked_mut(&owner)?.has_ownership_debt());
+                    assert!(self.destroy(&owner).is_err());
+                    assert!(self.admit("dual-owner").is_err());
+                    assert!(self.checked_mut(&owner)?.pooled.enroll_physical().map_err(|_| "sealed physical enrollment")?.is_none());
+                    assert!(!self.checked_mut(&peer)?.pooled.settle_physical(&physical).map_err(|_| "foreign physical receipt")?);
+                    release_tx.send(())?;
+                    let retained = worker.join().map_err(|_| "physical worker panicked")?;
+                    assert_eq!(retained[0], 42);
+                    drop(retained);
+                    assert!(self.checked_mut(&owner)?.pooled.settle_physical(&physical).map_err(|_| "joined physical receipt")?);
+                    assert!(!self.checked_mut(&owner)?.pooled.settle_physical(&physical).map_err(|_| "duplicate physical receipt")?);
+                    assert!(!self.checked_mut(&owner)?.has_ownership_debt());
                     self.destroy(&owner)?;
                     assert_eq!(self.active_tenants(), 1);
                     let fresh = self.admit("dual-owner")?;
                     let fresh_receipt = self.register_external(&fresh, operation)?;
+                    let fresh_physical = self.checked_mut(&fresh)?.pooled.enroll_physical()
+                        .map_err(|_| "fresh physical receipt")?.ok_or("fresh physical capacity unavailable")?;
+                    assert!(!self.checked_mut(&fresh)?.pooled.settle_physical(&physical).map_err(|_| "stale physical receipt")?);
+                    // No worker was launched for this test receipt: trusted nonstart.
+                    assert!(self.checked_mut(&fresh)?.pooled.settle_physical(&fresh_physical).map_err(|_| "fresh nonstart receipt")?);
                     // Same tenant name cannot inherit a prior pool/handler capability.
                     assert!(self.checked_mut(&fresh)?.pooled.launch(&pool, &handler).is_err());
                     let (fresh_ticket, _) = self.checked_mut(&fresh)?.durable.enqueue(actor, 1, operation, 8)?;
@@ -683,6 +715,7 @@ impl TenantRegistry {
         assert_eq!(histories, 64);
         eprintln!("TENANT_DUAL_OBLIGATION_PASS histories=64 guest_faults=32 drain_orders=2");
         eprintln!("TENANT_POOLED_OBLIGATION_PASS histories=64 guest_faults=32 stale_pool=64");
+        eprintln!("TENANT_PHYSICAL_POOL_PASS histories=64 real_joins=64 stale_receipts=64");
         Ok(())
     }
 
