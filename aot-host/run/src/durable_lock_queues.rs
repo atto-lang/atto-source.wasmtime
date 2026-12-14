@@ -3,6 +3,16 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+// Tenant generation is registry-local. A process-wide queue identity prevents
+// otherwise identical tickets in separate registries from aliasing.
+static NEXT_QUEUE: AtomicU64 = AtomicU64::new(1);
+fn issue_queue_identity(counter: &AtomicU64) -> Result<u64, &'static str> {
+    counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        if current == 0 { None } else { current.checked_add(1) }
+    }).map_err(|_| "queue identity exhausted")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ActorKey { id: u64, incarnation: u64 }
@@ -14,7 +24,7 @@ impl ActorKey {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Ticket {
-    generation: u64, lock_id: u64, sequence: u64, operation_id: u64, actor: ActorKey,
+    queue_identity: u64, generation: u64, lock_id: u64, sequence: u64, operation_id: u64, actor: ActorKey,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Snapshot {
@@ -34,6 +44,7 @@ impl Default for Limits {
 #[derive(Clone)]
 struct Entry { ticket: Ticket, bytes: usize, claimed: bool }
 pub(crate) struct DurableLockQueues {
+    queue_identity: u64,
     generation: u64,
     limits: Limits,
     lanes: HashMap<u64, VecDeque<Entry>>,
@@ -50,7 +61,8 @@ impl DurableLockQueues {
            limits.max_per_lock == 0 || limits.max_bytes == 0 {
             return Err("invalid durable queue limits");
         }
-        Ok(Self { generation, limits, lanes: HashMap::new(),
+        let queue_identity = issue_queue_identity(&NEXT_QUEUE)?;
+        Ok(Self { queue_identity, generation, limits, lanes: HashMap::new(),
             operations: HashSet::new(), running: HashSet::new(),
             next_seq: 1, entries: 0, bytes: 0, accepting: true })
     }
@@ -67,7 +79,7 @@ impl DurableLockQueues {
             return Err("queue quota exceeded");
         }
         let next = self.next_seq.checked_add(1).ok_or("sequence exhausted")?;
-        let ticket = Ticket {generation:self.generation,lock_id,
+        let ticket = Ticket {queue_identity:self.queue_identity,generation:self.generation,lock_id,
             sequence:self.next_seq,operation_id,actor};
         let lane = self.lanes.entry(lock_id).or_default();
         let head = lane.is_empty();
@@ -79,7 +91,7 @@ impl DurableLockQueues {
         Ok((ticket,head))
     }
     fn head(&self, t: Ticket) -> Result<&Entry, &'static str> {
-        if t.generation != self.generation { return Err("foreign ticket"); }
+        if t.queue_identity != self.queue_identity || t.generation != self.generation { return Err("foreign ticket"); }
         let entry = self.lanes.get(&t.lock_id).and_then(|q|q.front())
             .ok_or("missing FIFO head")?;
         if entry.ticket != t { return Err("not FIFO head"); }
@@ -114,7 +126,7 @@ impl DurableLockQueues {
         Ok(self.remove_head(t))
     }
     pub(crate) fn cancel_waiter(&mut self,t:Ticket)->Result<(), &'static str>{
-        if t.generation != self.generation { return Err("foreign ticket"); }
+        if t.queue_identity != self.queue_identity || t.generation != self.generation { return Err("foreign ticket"); }
         let lane=self.lanes.get_mut(&t.lock_id).ok_or("unknown lane")?;
         let position=lane.iter().position(|entry|entry.ticket==t).ok_or("unknown ticket")?;
         if position==0 { return Err("head is not a waiter"); }
@@ -129,7 +141,15 @@ impl DurableLockQueues {
     }
     pub(crate) fn quiesce(&mut self) { self.accepting=false; }
     pub(crate) fn drained(&self)->bool {
-        !self.accepting && self.entries==0 && self.running.is_empty()
+        !self.accepting && self.entries==0 && self.bytes==0 &&
+            self.running.is_empty() && self.lanes.is_empty() && self.operations.is_empty()
+    }
+    /// Invocation failure seals further work. Only a fully drained queue
+    /// permits automatic Store destruction. Claimed operations require an
+    /// exact completion receipt; they cannot be silently discarded.
+    pub(crate) fn seal_after_fault(&mut self) -> bool {
+        self.quiesce();
+        self.drained()
     }
     pub(crate) fn snapshot(&self)->Snapshot {
         Snapshot {locks:self.lanes.len(),entries:self.entries,bytes:self.bytes,
@@ -162,6 +182,60 @@ mod tests {
         assert_eq!(a.claim(t2),Ok(true));
         assert_eq!(a.finish(t2),Ok(None));
         assert!(a.claim(t1).is_err());
+    }
+    #[test]
+    fn identical_numeric_tickets_in_separate_registries_do_not_alias() {
+        for _ in 0..128 {
+            let mut a=DurableLockQueues::new(1,Limits::default()).unwrap();
+            let mut b=DurableLockQueues::new(1,Limits::default()).unwrap();
+            let (a1,_)=a.enqueue(actor(1),7,1,2).unwrap();
+            let (a2,_)=a.enqueue(actor(2),7,2,3).unwrap();
+            let (b1,_)=b.enqueue(actor(1),7,1,2).unwrap();
+            let (b2,_)=b.enqueue(actor(2),7,2,3).unwrap();
+            assert_ne!(a1,b1); assert_ne!(a2,b2);
+            let before=b.snapshot();
+            assert!(b.claim(a1).is_err());
+            assert!(b.cancel_head(a1).is_err());
+            assert!(b.cancel_waiter(a2).is_err());
+            assert_eq!(b.snapshot(),before);
+            assert_eq!(b.claim(b1),Ok(true));
+            let claimed=b.snapshot();
+            assert!(b.finish(a1).is_err());
+            assert_eq!(b.snapshot(),claimed);
+            assert_eq!(b.finish(b1),Ok(Some(b2)));
+            assert_eq!(b.cancel_head(b2),Ok(None));
+            assert!(b.seal_after_fault());
+            assert_eq!(a.snapshot().entries,2);
+        }
+    }
+    #[test]
+    fn issuer_exhaustion_is_permanent() {
+        let counter=AtomicU64::new(u64::MAX-1);
+        assert_eq!(issue_queue_identity(&counter),Ok(u64::MAX-1));
+        for _ in 0..64 {
+            assert!(issue_queue_identity(&counter).is_err());
+            assert_eq!(counter.load(Ordering::Relaxed),u64::MAX);
+        }
+    }
+    #[test]
+    fn fault_seals_admission_but_retains_exact_cleanup_obligations() {
+        let mut q=DurableLockQueues::new(1,Limits::default()).unwrap();
+        let (a,_)=q.enqueue(actor(1),1,1,4).unwrap();
+        let (b,_)=q.enqueue(actor(2),1,2,3).unwrap();
+        assert_eq!(q.claim(a),Ok(true));
+        assert!(!q.seal_after_fault());
+        let held=q.snapshot();
+        assert_eq!((held.entries,held.bytes,held.running_actors),(2,7,1));
+        assert!(!held.accepting);
+        assert!(q.enqueue(actor(3),2,3,1).is_err());
+        assert!(q.claim(b).is_err());
+        assert!(q.cancel_head(a).is_err());
+        assert_eq!(q.snapshot(),held);
+        assert_eq!(q.finish(a),Ok(Some(b)));
+        assert!(!q.drained());
+        assert_eq!(q.cancel_head(b),Ok(None));
+        assert!(q.drained());
+        assert!(q.seal_after_fault());
     }
     #[test]
     fn quotas_cancellation_shutdown_and_separate_actors() {

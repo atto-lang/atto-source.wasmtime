@@ -69,4 +69,31 @@ mod tests {
         assert_eq!(remaining, 0);
         assert!(admitted_call_fuel(remaining, MAX_FUEL).is_err());
     }
+
+    #[test]
+    fn debit_sequence_preserves_total_and_isolates_neighbor() {
+        // Cross-backend contract: hard fuel persists across dispatch boundaries.
+        for initial in [1, 2, 127, 128, 129, MAX_FUEL, u64::MAX] {
+            let mut remaining = initial;
+            let neighbor = initial;
+            let mut total_used = 0u64;
+            for requested in [1, 128, MAX_FUEL, 1, MAX_FUEL] {
+                match admitted_call_fuel(remaining, requested) {
+                    Ok(granted) => {
+                        let unused = granted / 2;
+                        debit_used_fuel(&mut remaining, granted, unused).unwrap();
+                        total_used = total_used.checked_add(granted - unused).unwrap();
+                        assert_eq!(remaining.checked_add(total_used), Some(initial));
+                    }
+                    Err(_) => assert_eq!(remaining, 0),
+                }
+                assert_eq!(neighbor, initial);
+            }
+            let before = remaining;
+            for (granted, unused) in [(0, 0), (1, 2)] {
+                assert!(debit_used_fuel(&mut remaining, granted, unused).is_err());
+                assert_eq!(remaining, before);
+            }
+        }
+    }
 }

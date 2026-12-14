@@ -362,8 +362,48 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
      registry.invoke(&fresh_a,fuel)?!=3 {
    return Err("post-trap reincarnation leaked memory or disrupted healthy tenant".into());
   }
-  registry.begin_shutdown(&fresh_b)?;
+  // Real guest trap with synthetic host obligations (not live external I/O).
+  let actor=durable_lock_queues::ActorKey::host_issued(1,1)?;
+  let (head,_) = registry.enqueue_host_work(&fresh_b,actor,7,1,4)?;
+  let (waiter,_) = registry.enqueue_host_work(&fresh_b,actor,7,2,3)?;
+  let (foreign,_) = registry.enqueue_host_work(&fresh_a,actor,7,1,4)?;
+  if registry.claim_host_work(&fresh_b,foreign).is_ok() ||
+     !registry.claim_host_work(&fresh_b,head)? {
+   return Err("foreign ticket or valid claim misclassified".into());
+  }
+  if registry.invoke(&fresh_b,1).is_ok() ||
+     registry.active_tenants()!=2 ||
+     registry.invoke(&fresh_b,fuel).is_ok() ||
+     registry.admit("tenant-b").is_ok() ||
+     registry.destroy(&fresh_b).is_ok() ||
+     registry.enqueue_host_work(&fresh_b,actor,7,3,1).is_ok() ||
+     registry.claim_host_work(&fresh_b,waiter).is_ok() ||
+     registry.cancel_host_head(&fresh_b,head).is_ok() ||
+     registry.finish_host_work(&fresh_b,foreign).is_ok() {
+   return Err("fault did not preserve sealed queue obligations".into());
+  }
+  if registry.invoke(&fresh_a,fuel)?!=4 {
+   return Err("faulted queue prevented sibling guest progress".into());
+  }
+  if registry.finish_host_work(&fresh_b,head)?!=Some(waiter) ||
+     registry.finish_host_work(&fresh_b,head).is_ok() ||
+     registry.destroy(&fresh_b).is_ok() ||
+     registry.cancel_host_head(&fresh_b,waiter)?.is_some() {
+   return Err("exact postfault cleanup or drain gate failed".into());
+  }
   registry.destroy(&fresh_b)?;
+  let replacement=registry.admit("tenant-b")?;
+  if registry.invoke(&replacement,fuel)?!=1 ||
+     registry.finish_host_work(&replacement,head).is_ok() ||
+     registry.finish_host_work(&fresh_b,head).is_ok() {
+   return Err("recovery reused stale ticket or guest memory".into());
+  }
+  registry.begin_shutdown(&replacement)?;
+  registry.destroy(&replacement)?;
+  let (peer_waiter,_) = registry.enqueue_host_work(&fresh_a,actor,7,2,3)?;
+  registry.cancel_host_waiter(&fresh_a,peer_waiter)?;
+  registry.cancel_host_head(&fresh_a,foreign)?;
+  println!("wasmtime_fault_queue_cleanup=ok");
   registry.begin_shutdown(&fresh_a)?;
   registry.destroy(&fresh_a)?;
   if registry.active_tenants()!=0{

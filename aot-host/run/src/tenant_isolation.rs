@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
-use crate::durable_lock_queues::{DurableLockQueues, Limits as DurableQueueLimits};
+use crate::durable_lock_queues::{ActorKey, Ticket, DurableLockQueues, Limits as DurableQueueLimits};
 use crate::completion_ledger::{CompletionLedger, ExternalCompletion, MAX_EXTERNAL_COMPLETIONS};
 use wasmtime::{Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder};
 
@@ -213,6 +213,33 @@ impl TenantRegistry {
         Ok(tenant)
     }
 
+    // Trusted synchronous broker only. A ticket does not prove external completion.
+    pub(crate) fn enqueue_host_work(&mut self, handle: &TenantHandle, actor: ActorKey,
+        lock: u64, operation: u64, bytes: usize) -> Result<(Ticket, bool), Failure> {
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running { return Err("tenant is quiescing".into()); }
+        Ok(tenant.durable.enqueue(actor, lock, operation, bytes)?)
+    }
+    pub(crate) fn claim_host_work(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<bool, Failure> {
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running { return Err("tenant is quiescing".into()); }
+        Ok(tenant.durable.claim(ticket)?)
+    }
+    // Caller must independently establish physical completion before invoking.
+    pub(crate) fn finish_host_work(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<Option<Ticket>, Failure> {
+        Ok(self.checked_mut(handle)?.durable.finish(ticket)?)
+    }
+    pub(crate) fn cancel_host_head(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<Option<Ticket>, Failure> {
+        Ok(self.checked_mut(handle)?.durable.cancel_head(ticket)?)
+    }
+    pub(crate) fn cancel_host_waiter(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<(), Failure> {
+        Ok(self.checked_mut(handle)?.durable.cancel_waiter(ticket)?)
+    }
+
     pub fn invoke(&mut self, handle: &TenantHandle, fuel: u64) -> Result<i64, Failure> {
         // Validate before looking up a tenant; invalid host requests never
         // consume another tenant's quota.
@@ -238,7 +265,8 @@ impl TenantRegistry {
             Ok(output)
         })();
 
-        // Quarantine a failed Store until trusted physical ownership drains.
+        // Quarantine a failed Store until trusted physical ownership drains:
+        // durable queue work AND claimed external receipts must both retire.
         // Preserve immediate retirement when no external or durable work lives.
         if outcome.is_err() {
             tenant.durable.quiesce();
