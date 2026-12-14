@@ -142,7 +142,7 @@ pub fn validate_memoryless_scalar_module(wasm:&[u8])->Result<(),Box<dyn Error>>{
     if count>MAX_FUNCTIONS{return Err("memoryless code body count exceeded".into());}
    }
    Payload::CodeSectionEntry(body)=>{
-    if body.range().len()>MAX_BODY_BYTES{return Err("memoryless body byte budget exceeded".into());}
+    if (body.range().end-body.range().start)>MAX_BODY_BYTES as u64{return Err("memoryless body byte budget exceeded".into());}
     // Local declaration groups encode potentially large counts in a few bytes.
     // Bound the expanded count, not merely the number of encoded groups.
     const MAX_LOCALS:u32=4096;
