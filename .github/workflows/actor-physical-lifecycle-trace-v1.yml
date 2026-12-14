@@ -25,6 +25,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           src=formal/actor-physical-lifecycle-trace-v1.mjs
           test "$(git hash-object "$src")" = "$(git rev-parse "HEAD:$src")"
+          test "$(git hash-object "$src")" = 'a4d2d665ec7349259f996c500fb5acb29062f7ba'
           timeout 30 node "$src" --self-test > "$RUNNER_TEMP/lifecycle.json"
           node --input-type=module - "$RUNNER_TEMP/lifecycle.json" <<'JS'
           import assert from 'node:assert/strict';
