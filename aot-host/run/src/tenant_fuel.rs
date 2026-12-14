@@ -1,6 +1,15 @@
 //! Native tenant fuel accounting; no Wasm engine or allocation dependency.
 pub(crate) const MAX_FUEL: u64 = 100_000_000;
 
+// The engine receipt at instantiation cannot create additional lifetime fuel.
+// A failed check must precede identity publication and generation advancement.
+pub(crate) fn checked_initial_fuel(initial: u64, unused: u64) -> Result<u64, 'static str> {
+    if !(1..=MAX_FUEL).contains(&initial) || unused > initial {
+        return Err("invalid Wasmtime instantiation fuel accounting");
+    }
+    Ok(unused)
+}
+
 // The call allowance can bound one invocation but cannot refill a logical
 // tenant quota. Both the scheduler and the guest are unable to increase it.
 pub(crate) fn admitted_call_fuel(remaining: u64, requested: u64) -> Result<u64, &'static str> {
