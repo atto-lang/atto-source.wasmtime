@@ -5,6 +5,8 @@ on:
   pull_request:
     paths:
       - 'formal/tenant-fuel.smt2'
+      - 'formal/tenant-lifecycle.smt2'
+      - 'formal/check-tenant-lifecycle-mutants.py'
       - 'formal/affine-scalar-parity.smt2'
       - 'formal/tenant-invocation.smt2'
       - 'formal/tenant-initial-fuel.smt2'
@@ -94,6 +96,15 @@ jobs:
           printf '%s\n' "$actual"
           expected="$(printf '%s\n' unsat unsat unsat sat sat sat)"
           test "$actual" = "$expected"
+      - name: Verify synchronous lifecycle and full-width generation fencing
+        run: |
+          set -euo pipefail
+          actual="$(z3 -smt2 formal/tenant-lifecycle.smt2)"
+          printf '%s\n' "$actual"
+          expected="$(printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat)"
+          test "$actual" = "$expected"
+      - name: Require four lifecycle model mutations to expose counterexamples
+        run: python3 formal/check-tenant-lifecycle-mutants.py
       - name: Require actual model mutations to violate safety obligations
         run: bash formal/check-tenant-invocation-mutants.sh
       - name: Execute production arithmetic tests independently of Wasmtime engine
