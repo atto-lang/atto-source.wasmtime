@@ -153,8 +153,9 @@ mod tests {
         let mut transitions = 0usize;
         let mut accepts = 0usize;
         let mut denies = 0usize;
+        for capacity in [1, 2] {
         for mut word in 0..ACTIONS.pow(DEPTH) {
-            let mut ledgers = [CompletionLedger::new(7, 1).unwrap(), CompletionLedger::new(7, 1).unwrap()];
+            let mut ledgers = [CompletionLedger::new(7, capacity).unwrap(), CompletionLedger::new(7, capacity).unwrap()];
             let mut expected: [[Option<usize>; 2]; 2] = [[None; 2]; 2];
             let mut receipts = Vec::new();
             let mut origins = Vec::new();
@@ -164,7 +165,8 @@ mod tests {
                 let owner = action % 2;
                 if action < 4 {
                     let operation = action / 2;
-                    let want = expected[owner].iter().all(Option::is_none);
+                    let want = expected[owner][operation].is_none()
+                        && expected[owner].iter().filter(|v| v.is_some()).count() < capacity;
                     let got = ledgers[owner].register((operation + 1) as u64);
                     assert_eq!(got.is_ok(), want);
                     if let Ok(receipt) = got {
@@ -198,10 +200,11 @@ mod tests {
                 transitions += 1;
             }
         }
-        assert_eq!(transitions, ACTIONS.pow(DEPTH) * DEPTH as usize);
+        }
+        assert_eq!(transitions, 2 * ACTIONS.pow(DEPTH) * DEPTH as usize);
         assert_eq!(accepts + denies, transitions);
         assert!(accepts > 0 && denies > 0);
-        println!("RECEIPT_LEDGER_REFINEMENT_PASS histories={} transitions={} accepted={} denied={}", ACTIONS.pow(DEPTH), transitions, accepts, denies);
+        println!("RECEIPT_LEDGER_REFINEMENT_PASS histories={} transitions={} accepted={} denied={}", 2 * ACTIONS.pow(DEPTH), transitions, accepts, denies);
     }
 
 }
