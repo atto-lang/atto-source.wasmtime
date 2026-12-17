@@ -1,14 +1,14 @@
 name: Queue removal machine-width accounting
 on:
   pull_request:
-    paths: ['formal/QueueRemovalWidth.smt2','aot-host/run/src/durable_lock_queues.rs','.github/workflows/queue-removal-width.yml']
+    paths: ['formal/QueueRemovalWidth.smt2','formal/check_queue_removal_mutants.py','aot-host/run/src/durable_lock_queues.rs','.github/workflows/queue-removal-width.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -27,6 +27,9 @@ jobs:
           test ! -s "$RUNNER_TEMP/err"
           printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat sat | diff - "$RUNNER_TEMP/result"
           cat "$RUNNER_TEMP/result"
+          test "$(git hash-object formal/check_queue_removal_mutants.py)" = ddf432c566080d4c845334b218f73d5b6586b057
+          python3 -I formal/check_queue_removal_mutants.py
+          python3 -I -O formal/check_queue_removal_mutants.py
           rustup toolchain install 1.96.0 --profile minimal
           for opt in 0 3; do
             rustc +1.96.0 --edition=2021 --test -D warnings -C opt-level="$opt" -C overflow-checks=yes aot-host/run/src/durable_lock_queues.rs -o "$RUNNER_TEMP/queue-$opt"

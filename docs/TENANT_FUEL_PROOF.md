@@ -1,0 +1,8 @@
+# Native tenant fuel proof
+
+The QF_BV model uses the full unsigned 64-bit domain and matches the admission and debit expressions in aot-host/run/src/tenant_fuel.rs (original implementation blob 0ec0101f47c1fb8c202b9588f77608776ffe9fd0). Five safety violations are UNSAT; three SAT controls demonstrate reset/unchecked-unused mutants and a valid positive charge. Local libz3 executed the exact proof blob a5fd23e6693e50cc2d668686c2a794a2219b0063 with that ledger on 2026-12-04.
+
+This is a reference arithmetic proof, not an automated Rust refinement proof, Wasmtime engine proof, concurrent scheduler proof, or source-compiled AttoLang guest result. The independent neighbor witness is nonvacuity only; serial registry authority and exactly-once debit are separate obligations. The Rust tests check actual arithmetic, but have not run locally (Rust toolchain unavailable). The exact-head workflow is required for executable Rust evidence. Other backends may reuse the reference model only if they use the same unsigned hard-fuel contract; scheduler fairness and reductions are distinct from lifetime fuel. Never infer production sandbox safety from this proof.
+
+## Integration note (2026-12-10)
+The original wider-domain model is preserved at `formal/tenant-fuel-original-width.smt2` (same Git blob), with an independent replay workflow. The active runtime and active `formal/tenant-fuel.smt2` remain unchanged: the current runtime rejects balances above MAX_FUEL as well as invalid grants and receipts. The older model is deliberately not the current admission-policy specification. A fresh local Z3 4.13.3.0 replay produced 5 UNSAT and 3 SAT; no native runtime execution is inferred.

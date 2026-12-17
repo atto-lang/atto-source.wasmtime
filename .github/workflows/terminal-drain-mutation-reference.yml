@@ -1,0 +1,35 @@
+name: Terminal drain conservation mutation reference
+on:
+  pull_request:
+    paths: ['verification/terminal-drain/terminal-drain-conservation.smt2', 'verification/terminal-drain/check_mutants.py', '.github/workflows/terminal-drain-mutation-reference.yml']
+  push:
+    branches: [main]
+    paths: ['verification/terminal-drain/terminal-drain-conservation.smt2', 'verification/terminal-drain/check_mutants.py', '.github/workflows/terminal-drain-mutation-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Exact source and mutation replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object verification/terminal-drain/check_mutants.py)" = b49ef8e3e0057a002fd8a204f52e8e1ca1f51368
+          z3 -version
+          python3 -I verification/terminal-drain/check_mutants.py
+          python3 -I -O verification/terminal-drain/check_mutants.py
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
