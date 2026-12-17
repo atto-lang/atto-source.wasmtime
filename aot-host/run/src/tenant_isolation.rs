@@ -71,7 +71,13 @@ impl Tenant {
     fn ownership_drained(&self) -> bool {
         #[cfg(unix)]
         if self.pending_read.is_some() { return false; }
-        self.durable.drained() && self.completions.is_empty()
+        // Ownership, not admission: every caller either quiesces first
+        // (Drop, invoke failure, poll_registry_shutdown, destroy) or asks
+        // whether a live tenant holds any external debt (capacity-rejection
+        // checks). `durable.drained()` would additionally require
+        // quiescence and answer false for a Running tenant that owns
+        // nothing, which is not what these sites mean.
+        self.durable.ownership_empty() && self.completions.is_empty()
     }
 }
 

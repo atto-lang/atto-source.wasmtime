@@ -159,9 +159,15 @@ impl DurableLockQueues {
         self.lanes.values().any(|lane|lane.iter().any(|entry|entry.ticket.actor==actor))
     }
     pub(crate) fn quiesce(&mut self) { self.accepting=false; }
-    pub(crate) fn drained(&self)->bool {
-        !self.accepting && self.entries == 0 && self.bytes == 0 &&
+    /// True when no queue, entry, byte, running actor or operation is
+    /// outstanding, regardless of admission state. A still-Running tenant
+    /// can own nothing; only `drained` additionally requires quiescence.
+    pub(crate) fn ownership_empty(&self)->bool {
+        self.entries == 0 && self.bytes == 0 &&
             self.running.is_empty() && self.operations.is_empty() && self.lanes.is_empty()
+    }
+    pub(crate) fn drained(&self)->bool {
+        !self.accepting && self.ownership_empty()
     }
     pub(crate) fn snapshot(&self)->Snapshot {
         Snapshot {locks:self.lanes.len(),entries:self.entries,bytes:self.bytes,
