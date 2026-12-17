@@ -387,26 +387,36 @@ fi
 
 # Run destructive Drop probes only in isolated child processes. Require
 # SIGABRT and the specific guard marker, never an unrelated trap or timeout.
-python3 - "$runner" "$tmp/tenant-fuel-starvation.cwasm" "$spin_pin" <<'PY'
-import resource
-import signal
-import subprocess
-import sys
-
-resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-runner, artifact, pin = sys.argv[1:]
-for mode in ("receipt", "claimed", "waiting", "drained", "idle"):
-    result = subprocess.run([runner, f"--tenant-drop-{mode}-smoke", artifact, pin, "1000000"],
-                            capture_output=True, text=True, timeout=15)
-    if mode in ("receipt", "claimed", "waiting"):
-        assert result.returncode == -signal.SIGABRT, (mode, result.returncode, result.stderr)
-        assert f"TENANT_REGISTRY_DROP_ENTER mode={mode}" in result.stderr, (mode, result.stderr)
-        assert "TENANT_REGISTRY_DROP_RETURNED" not in result.stdout, mode
-    else:
-        assert result.returncode == 0, (mode, result.returncode, result.stderr)
-        assert "TENANT_REGISTRY_DROP_RETURNED" in result.stdout, mode
-        assert "TENANT_REGISTRY_DROP_ENTER" in result.stderr, mode
-print("TENANT_REGISTRY_DROP_PASS fail_stop=3 clean=2")
-PY
+# Ported from the PR's Python probe to satisfy the Rust/bash-only policy.
+(
+  ulimit -c 0
+  for mode in receipt claimed waiting drained idle; do
+    rc=0
+    timeout 15s "$runner" "--tenant-drop-$mode-smoke" "$tmp/tenant-fuel-starvation.cwasm" \
+      "$spin_pin" 1000000 > "$tmp/drop-$mode.stdout" 2> "$tmp/drop-$mode.stderr" || rc=$?
+    if [[ "$mode" == drained || "$mode" == idle ]]; then
+      if [[ $rc != 0 ]]; then
+        echo "drop probe $mode expected clean exit, got $rc" >&2
+        cat "$tmp/drop-$mode.stderr" >&2; exit 1
+      fi
+      grep -q TENANT_REGISTRY_DROP_RETURNED "$tmp/drop-$mode.stdout" \
+        || { echo "drop probe $mode missing RETURNED marker" >&2; exit 1; }
+      grep -q TENANT_REGISTRY_DROP_ENTER "$tmp/drop-$mode.stderr" \
+        || { echo "drop probe $mode missing ENTER marker" >&2; exit 1; }
+    else
+      # 134 == 128 + SIGABRT(6); timeout expiry would be 124 instead.
+      if [[ $rc != 134 ]]; then
+        echo "drop probe $mode expected SIGABRT (134), got $rc" >&2
+        cat "$tmp/drop-$mode.stderr" >&2; exit 1
+      fi
+      grep -q "TENANT_REGISTRY_DROP_ENTER mode=$mode" "$tmp/drop-$mode.stderr" \
+        || { echo "drop probe $mode missing ENTER marker" >&2; exit 1; }
+      if grep -q TENANT_REGISTRY_DROP_RETURNED "$tmp/drop-$mode.stdout"; then
+        echo "drop probe $mode returned despite abort" >&2; exit 1
+      fi
+    fi
+  done
+  echo TENANT_REGISTRY_DROP_PASS fail_stop=3 clean=2
+)
 
 echo 'AOT smoke: positive scalars, strict policy negatives, tenant store/memory-growth/fuel isolation and release-mode denial passed'
