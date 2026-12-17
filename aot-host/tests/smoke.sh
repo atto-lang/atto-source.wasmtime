@@ -374,7 +374,10 @@ JS
   "$tmp/tenant-fuel-starvation.cwasm" > "$tmp/tenant-fuel-starvation.meta"
 spin_pin="$(sed -n 's/^aot_sha256=//p' "$tmp/tenant-fuel-starvation.meta")"
 [[ "$spin_pin" =~ ^[0-9a-f]{64}$ ]] || { echo "missing fuel AOT digest" >&2; exit 1; }
-spin_result="$("$runner" --tenant-fuel-starvation-smoke "$tmp/tenant-fuel-starvation.cwasm" "$spin_pin" 1000000)"
+spin_result="$("$runner" --tenant-fuel-starvation-smoke "$tmp/tenant-fuel-starvation.cwasm" "$spin_pin" 1000000 2> "$tmp/tenant-fuel-starvation.stderr")"
+grep -Fx 'TENANT_POOLED_OBLIGATION_PASS histories=64 guest_faults=32 stale_pool=64' "$tmp/tenant-fuel-starvation.stderr"
+grep -Fx 'TENANT_PHYSICAL_POOL_PASS histories=64 real_joins=64 stale_receipts=64' "$tmp/tenant-fuel-starvation.stderr"
+cat "$tmp/tenant-fuel-starvation.stderr" >&2
 if [[ "$spin_result" != "wasmtime_tenant_fuel_starvation=ok" ]]; then
   echo "Wasmtime fuel exhaustion isolation failed: $spin_result" >&2
   exit 1

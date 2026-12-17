@@ -1,6 +1,7 @@
 #[path="../../profile.rs"] mod profile;
 #[path="../../io.rs"] mod io;
 mod tenant_isolation;
+mod pool_retirement_registry_v1;
 mod tenant_fuel;
 // Host scheduling reference only; not linked into guest dispatch.
 #[cfg(test)] mod amortized_cooperation;
