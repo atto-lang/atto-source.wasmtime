@@ -16,7 +16,8 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
-use crate::durable_lock_queues::{DurableLockQueues, Limits as DurableQueueLimits};
+use crate::durable_lock_queues::{ActorKey, Ticket, DurableLockQueues, Limits as DurableQueueLimits};
+use crate::completion_ledger::{CompletionLedger, ExternalCompletion, MAX_EXTERNAL_COMPLETIONS};
 use wasmtime::{Engine, Instance, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 type Failure = Box<dyn Error>;
@@ -53,6 +54,13 @@ struct Tenant {
     remaining_fuel: u64,
     // Not guest-reachable. Scheduler-issued actor capability required before use.
     durable: DurableLockQueues,
+    completions: CompletionLedger,
+}
+
+impl Tenant {
+    fn ownership_drained(&self) -> bool {
+        self.durable.drained() && self.completions.is_empty()
+    }
 }
 
 pub struct TenantRegistry {
@@ -63,6 +71,17 @@ pub struct TenantRegistry {
     max_tenants: usize,
     memory_limit_bytes: usize,
     initial_fuel: u64,
+}
+
+// Match the donor AOT host's fail-stop ownership contract: dropping a
+// registry with live ownership debt is fatal, not a completion receipt.
+// No guest callbacks or blocking cleanup from Drop.
+impl Drop for TenantRegistry {
+    fn drop(&mut self) {
+        if self.tenants.values().any(|tenant| !tenant.ownership_drained()) {
+            std::process::abort();
+        }
+    }
 }
 
 fn valid_tenant_id(id: &str) -> bool {
@@ -168,6 +187,7 @@ impl TenantRegistry {
             identity: Arc::clone(&identity),
         };
         let durable = DurableLockQueues::new(generation, DurableQueueLimits::default())?;
+        let completions = CompletionLedger::new(generation, MAX_EXTERNAL_COMPLETIONS)?;
         self.tenants.insert(id.to_string(), Tenant {
             generation,
             identity,
@@ -176,6 +196,7 @@ impl TenantRegistry {
             instance,
             remaining_fuel,
             durable,
+            completions,
         });
         self.next_generation = next;
         Ok(handle)
@@ -190,6 +211,33 @@ impl TenantRegistry {
             return Err("stale or forged tenant handle".into());
         }
         Ok(tenant)
+    }
+
+    // Trusted synchronous broker only. A ticket does not prove external completion.
+    pub(crate) fn enqueue_host_work(&mut self, handle: &TenantHandle, actor: ActorKey,
+        lock: u64, operation: u64, bytes: usize) -> Result<(Ticket, bool), Failure> {
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running { return Err("tenant is quiescing".into()); }
+        Ok(tenant.durable.enqueue(actor, lock, operation, bytes)?)
+    }
+    pub(crate) fn claim_host_work(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<bool, Failure> {
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running { return Err("tenant is quiescing".into()); }
+        Ok(tenant.durable.claim(ticket)?)
+    }
+    // Caller must independently establish physical completion before invoking.
+    pub(crate) fn finish_host_work(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<Option<Ticket>, Failure> {
+        Ok(self.checked_mut(handle)?.durable.finish(ticket)?)
+    }
+    pub(crate) fn cancel_host_head(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<Option<Ticket>, Failure> {
+        Ok(self.checked_mut(handle)?.durable.cancel_head(ticket)?)
+    }
+    pub(crate) fn cancel_host_waiter(&mut self, handle: &TenantHandle,
+        ticket: Ticket) -> Result<(), Failure> {
+        Ok(self.checked_mut(handle)?.durable.cancel_waiter(ticket)?)
     }
 
     pub fn invoke(&mut self, handle: &TenantHandle, fuel: u64) -> Result<i64, Failure> {
@@ -217,14 +265,36 @@ impl TenantRegistry {
             Ok(output)
         })();
 
-        // Always retire a compartment after a failed invocation, whether
-        // Wasmtime reports a trap, fuel setup error, or an ABI lookup error.
-        // Retain the old identity in the external handle to fence reopening
-        // a tenant with the same string ID after this Store is destroyed.
+        // Quarantine a failed Store until trusted physical ownership drains:
+        // durable queue work AND claimed external receipts must both retire.
+        // Preserve immediate retirement when no external or durable work lives.
         if outcome.is_err() {
-            self.tenants.remove(&handle.id);
+            tenant.durable.quiesce();
+            tenant.phase = Phase::Quiescing;
+            if tenant.ownership_drained() {
+                self.tenants.remove(&handle.id);
+            }
         }
         outcome
+    }
+
+    // Trusted host broker only, before submitting external work.
+    pub(crate) fn register_external(&mut self, handle: &TenantHandle, operation: u64)
+        -> Result<ExternalCompletion, Failure>
+    {
+        let tenant = self.checked_mut(handle)?;
+        if tenant.phase != Phase::Running {
+            return Err("tenant is quiescing".into());
+        }
+        Ok(tenant.completions.register(operation)?)
+    }
+
+    // Trusted physical acknowledgment, never a cancellation request.
+    pub(crate) fn complete_external(&mut self, handle: &TenantHandle, receipt: &ExternalCompletion)
+        -> Result<(), Failure>
+    {
+        let tenant = self.checked_mut(handle)?;
+        Ok(tenant.completions.complete(receipt)?)
     }
 
     pub fn begin_shutdown(&mut self, handle: &TenantHandle) -> Result<(), Failure> {
@@ -242,8 +312,8 @@ impl TenantRegistry {
         if tenant.phase != Phase::Quiescing {
             return Err("tenant must quiesce before destruction".into());
         }
-        if !tenant.durable.drained() {
-            return Err("tenant durable queue has unretired work".into());
+        if !tenant.ownership_drained() {
+            return Err("tenant has unretired ownership debt".into());
         }
         // This registry is synchronously borrowed via &mut self: destruction
         // cannot overlap an invoke through its safe Rust API. Production

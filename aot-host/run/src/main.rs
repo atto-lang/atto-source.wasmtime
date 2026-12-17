@@ -1,6 +1,7 @@
 #[path="../../profile.rs"] mod profile;
 #[path="../../io.rs"] mod io;
 mod tenant_isolation;
+mod completion_ledger;
 mod tenant_fuel;
 // Host scheduling reference only; not linked into guest dispatch.
 #[cfg(test)] mod amortized_cooperation;
@@ -181,6 +182,62 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   if registry.active_tenants()!=0 {
    return Err("fuel starvation smoke leaked tenant Stores".into());
   }
+  // Repeat the real fuel trap with one registered external owner. Unlike
+  // the empty failure above, the old tenant must occupy its slot until
+  // trusted completion and explicit destruction. No actual I/O is wired here.
+  let retained=registry.admit("retained")?;
+  let peer=registry.admit("peer")?;
+  let receipt=registry.register_external(&retained,1)?;
+  let peer_receipt=registry.register_external(&peer,1)?;
+  if registry.invoke(&retained,fuel)?!=1 || registry.invoke(&retained,fuel)?!=2 ||
+     registry.invoke(&peer,fuel)?!=1 {
+   return Err("external completion fixture did not initialize".into());
+  }
+  let trapped=registry.invoke(&retained,fuel).expect_err("guest must exhaust fuel");
+  let mut cause: Option<&(dyn std::error::Error + 'static)>=Some(trapped.as_ref());
+  let mut out_of_fuel=false;
+  while let Some(error)=cause {
+   let message=error.to_string().to_ascii_lowercase();
+   if message.contains("all fuel consumed") || message.contains("out of fuel") {
+    out_of_fuel=true; break;
+   }
+   cause=error.source();
+  }
+  if !out_of_fuel || registry.active_tenants()!=2 ||
+     registry.admit("retained").is_ok() || registry.admit("extra").is_ok() ||
+     registry.invoke(&retained,fuel).is_ok() ||
+     registry.register_external(&retained,2).is_ok() ||
+     registry.destroy(&retained).is_ok() ||
+     registry.complete_external(&retained,&peer_receipt).is_ok() {
+   return Err("pending external owner did not fence failed tenant".into());
+  }
+  if registry.invoke(&peer,fuel)?!=2 {
+   return Err("quarantined tenant prevented healthy peer progress".into());
+  }
+  registry.complete_external(&retained,&receipt)?;
+  if registry.complete_external(&retained,&receipt).is_ok() {
+   return Err("duplicate completion accepted".into());
+  }
+  registry.destroy(&retained)?;
+  let successor=registry.admit("retained")?;
+  let successor_receipt=registry.register_external(&successor,1)?;
+  if registry.complete_external(&successor,&receipt).is_ok() ||
+     registry.complete_external(&retained,&successor_receipt).is_ok() ||
+     registry.invoke(&successor,fuel)?!=1 {
+   return Err("stale receipt or tenant handle crossed generation".into());
+  }
+  registry.begin_shutdown(&successor)?;
+  if registry.destroy(&successor).is_ok() {
+   return Err("normal shutdown released a pending external owner".into());
+  }
+  registry.complete_external(&successor,&successor_receipt)?;
+  registry.destroy(&successor)?;
+  registry.begin_shutdown(&peer)?;
+  registry.complete_external(&peer,&peer_receipt)?;
+  registry.destroy(&peer)?;
+  if registry.active_tenants()!=0 {
+   return Err("completion receipt smoke leaked tenant Stores".into());
+  }
   println!("wasmtime_tenant_fuel_starvation=ok");
   return Ok(());
  }
@@ -305,8 +362,48 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
      registry.invoke(&fresh_a,fuel)?!=3 {
    return Err("post-trap reincarnation leaked memory or disrupted healthy tenant".into());
   }
-  registry.begin_shutdown(&fresh_b)?;
+  // Real guest trap with synthetic host obligations (not live external I/O).
+  let actor=durable_lock_queues::ActorKey::host_issued(1,1)?;
+  let (head,_) = registry.enqueue_host_work(&fresh_b,actor,7,1,4)?;
+  let (waiter,_) = registry.enqueue_host_work(&fresh_b,actor,7,2,3)?;
+  let (foreign,_) = registry.enqueue_host_work(&fresh_a,actor,7,1,4)?;
+  if registry.claim_host_work(&fresh_b,foreign).is_ok() ||
+     !registry.claim_host_work(&fresh_b,head)? {
+   return Err("foreign ticket or valid claim misclassified".into());
+  }
+  if registry.invoke(&fresh_b,1).is_ok() ||
+     registry.active_tenants()!=2 ||
+     registry.invoke(&fresh_b,fuel).is_ok() ||
+     registry.admit("tenant-b").is_ok() ||
+     registry.destroy(&fresh_b).is_ok() ||
+     registry.enqueue_host_work(&fresh_b,actor,7,3,1).is_ok() ||
+     registry.claim_host_work(&fresh_b,waiter).is_ok() ||
+     registry.cancel_host_head(&fresh_b,head).is_ok() ||
+     registry.finish_host_work(&fresh_b,foreign).is_ok() {
+   return Err("fault did not preserve sealed queue obligations".into());
+  }
+  if registry.invoke(&fresh_a,fuel)?!=4 {
+   return Err("faulted queue prevented sibling guest progress".into());
+  }
+  if registry.finish_host_work(&fresh_b,head)?!=Some(waiter) ||
+     registry.finish_host_work(&fresh_b,head).is_ok() ||
+     registry.destroy(&fresh_b).is_ok() ||
+     registry.cancel_host_head(&fresh_b,waiter)?.is_some() {
+   return Err("exact postfault cleanup or drain gate failed".into());
+  }
   registry.destroy(&fresh_b)?;
+  let replacement=registry.admit("tenant-b")?;
+  if registry.invoke(&replacement,fuel)?!=1 ||
+     registry.finish_host_work(&replacement,head).is_ok() ||
+     registry.finish_host_work(&fresh_b,head).is_ok() {
+   return Err("recovery reused stale ticket or guest memory".into());
+  }
+  registry.begin_shutdown(&replacement)?;
+  registry.destroy(&replacement)?;
+  let (peer_waiter,_) = registry.enqueue_host_work(&fresh_a,actor,7,2,3)?;
+  registry.cancel_host_waiter(&fresh_a,peer_waiter)?;
+  registry.cancel_host_head(&fresh_a,foreign)?;
+  println!("wasmtime_fault_queue_cleanup=ok");
   registry.begin_shutdown(&fresh_a)?;
   registry.destroy(&fresh_a)?;
   if registry.active_tenants()!=0{
