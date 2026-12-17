@@ -180,7 +180,11 @@ mod tests {
                         total_used = total_used.checked_add(granted - unused).unwrap();
                         assert_eq!(remaining.checked_add(total_used), Some(initial));
                     }
-                    Err(_) => assert_eq!(remaining, 0),
+                    Err(_) => {
+                        // Either exhausted (0) or an out-of-range balance
+                        // that admission rejects without touching it.
+                        assert!(remaining == 0 || remaining > MAX_FUEL);
+                    }
                 }
                 assert_eq!(neighbor, initial);
             }
