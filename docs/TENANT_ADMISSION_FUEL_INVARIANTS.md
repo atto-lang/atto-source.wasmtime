@@ -59,3 +59,7 @@ The browser host's native-ID parity change is already present in its main
 implementation and the exact test blob from PR #499 is also on main;
 no duplicate patch is necessary. Browser worker quotas are not Wasmtime
 instruction fuel, and no cross-host metering equivalence is claimed.
+
+## Fail-closed durable retirement (candidate)
+
+The earlier invocation and lifecycle models describe the empty-durable-queue case. A failed authorized invocation now closes guest/queue admission and moves the tenant to Quiescing; it releases the Store and slot only when every durable metadata ledger is empty. Otherwise it preserves the tenant and tickets for trusted cleanup, rejects guest invocation and same-ID admission, and requires explicit drained destruction. This is conservative quarantine, not a liveness guarantee or proof of physical cleanup; a broker must arrange actual completion/cancellation before issuing queue receipts. The new full-capacity reference uses a six-bit count, an abstract aggregate of up to 32 slots, and five full-width ledger counts. Native regression includes claimed work, blocked destruction/reopen and fresh-generation fencing; execution remains pending. No production admission or deserialization changes.
