@@ -254,7 +254,7 @@ clang --target=wasm32 -x ir -Oz -nostdlib -Wl,--no-entry -Wl,--export=main \
 tenant_pin="$(sed -n 's/^aot_sha256=//p' "$tmp/tenant-counter.meta")"
 [[ "$tenant_pin" =~ ^[0-9a-f]{64}$ ]] || { echo "missing tenant AOT digest" >&2; exit 1; }
 tenant_result="$("$runner" --tenant-isolation-smoke "$tmp/tenant-counter.cwasm" "$tenant_pin")"
-if [[ "$tenant_result" != "wasmtime_tenant_store_isolation=ok" ]]; then
+if [[ "$tenant_result" != $'wasmtime_fault_queue_cleanup=ok\nwasmtime_tenant_store_isolation=ok' ]]; then
   echo "Wasmtime tenant-store isolation failed: $tenant_result" >&2
   exit 1
 fi

@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn debit_sequence_preserves_total_and_isolates_neighbor() {
         // Cross-backend contract: hard fuel persists across dispatch boundaries.
-        for initial in [1, 2, 127, 128, 129, MAX_FUEL] {
+        for initial in [1, 2, 127, 128, 129, MAX_FUEL, u64::MAX] {
             let mut remaining = initial;
             let neighbor = initial;
             let mut total_used = 0u64;
