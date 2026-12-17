@@ -1,0 +1,40 @@
+name: Durable lease deadline reference
+on:
+  pull_request:
+    paths: ['verification/lease.py','verification/check_lease.py','formal/LeaseDeadline.smt2','.github/workflows/durable-lease-reference.yml']
+  push:
+    branches: [main]
+    paths: ['verification/lease.py','verification/check_lease.py','formal/LeaseDeadline.smt2','.github/workflows/durable-lease-reference.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Execute exact lease references and negative controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters verification/lease.py)" = e05fcc196cc60d99d540af46e2801b6a34b7a46f
+          test "$(git hash-object --no-filters verification/check_lease.py)" = fa865f201eabf890ac46aeeff140908b1c21a3ec
+          test "$(git hash-object --no-filters formal/LeaseDeadline.smt2)" = 99a67495905af288eb79cc62c0fc7a77e1e2dbfc
+          for mode in normal optimized; do
+            args=(-I)
+            if [[ "$mode" == optimized ]]; then args+=(-O); fi
+            timeout 90s python3 "${args[@]}" verification/lease.py | tee "$RUNNER_TEMP/lease.log"
+            grep -Fx 'LEASE_PASS rounds=32 race_calls=64 kill_boundaries=4 integrity_checks=32 HOST_REFERENCE_ONLY' "$RUNNER_TEMP/lease.log"
+          done
+          timeout 180s python3 -I verification/check_lease.py | tee "$RUNNER_TEMP/lease-replay.log"
+          grep -Fx 'LEASE_REPLAY_PASS implementation_mutants=5 model_mutants=5 solver_statuses=66 ABSTRACT_AND_HOST_REFERENCE_ONLY' "$RUNNER_TEMP/lease-replay.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
