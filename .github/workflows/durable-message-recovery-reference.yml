@@ -1,10 +1,10 @@
 name: Durable message recovery finite reference
 on:
   pull_request:
-    paths: ['formal/durable-message-recovery-reference.mjs', '.github/workflows/durable-message-recovery-reference.yml']
+    paths: ['formal/durable-message-recovery-reference.mjs', 'formal/DurableRecoveryInduction.smt2', 'formal/replay_durable_recovery_induction.sh', '.github/workflows/durable-message-recovery-reference.yml']
   push:
     branches: [main]
-    paths: ['formal/durable-message-recovery-reference.mjs', '.github/workflows/durable-message-recovery-reference.yml']
+    paths: ['formal/durable-message-recovery-reference.mjs', 'formal/DurableRecoveryInduction.smt2', 'formal/replay_durable_recovery_induction.sh', '.github/workflows/durable-message-recovery-reference.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,6 +17,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Install solver
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
       - name: Execute pinned finite recovery reference
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -24,5 +26,13 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object formal/durable-message-recovery-reference.mjs)" = 7b7576b53966ccf6964f1af0785f5d89476db39c
-          timeout 30 node formal/durable-message-recovery-reference.mjs
-          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          timeout 30 node formal/durable-message-recovery-reference.mjs > "$RUNNER_TEMP/recovery.json"
+          cat "$RUNNER_TEMP/recovery.json"
+          timeout 30 node --jitless formal/durable-message-recovery-reference.mjs | diff "$RUNNER_TEMP/recovery.json" -
+          test "$(git hash-object --no-filters formal/replay_durable_recovery_induction.sh)" = "$(git rev-parse HEAD:formal/replay_durable_recovery_induction.sh)"
+          bash -n formal/replay_durable_recovery_induction.sh
+          timeout 120s bash formal/replay_durable_recovery_induction.sh | tee "$RUNNER_TEMP/recovery-proof.log"
+          grep -Fx 'RECOVERY_INDUCTION_PASS baseline=12 mutants=5 statuses=72 ABSTRACT_ONLY' "$RUNNER_TEMP/recovery-proof.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

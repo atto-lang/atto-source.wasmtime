@@ -1,10 +1,10 @@
 name: Durable recovery transactional SQLite reference
 on:
   pull_request:
-    paths: ['verification/durable_recovery_sqlite.py', 'verification/check_durable_recovery_sqlite_mutants.py', '.github/workflows/durable-recovery-sqlite.yml']
+    paths: ['verification/durable_recovery_sqlite.py', 'verification/check_durable_recovery_sqlite_mutants.py', 'verification/durable_recovery_handoff.py', 'verification/check_durable_handoff_mutants.py', '.github/workflows/durable-recovery-sqlite.yml']
   push:
     branches: [main]
-    paths: ['verification/durable_recovery_sqlite.py', 'verification/check_durable_recovery_sqlite_mutants.py', '.github/workflows/durable-recovery-sqlite.yml']
+    paths: ['verification/durable_recovery_sqlite.py', 'verification/check_durable_recovery_sqlite_mutants.py', 'verification/durable_recovery_handoff.py', 'verification/check_durable_handoff_mutants.py', '.github/workflows/durable-recovery-sqlite.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,4 +29,15 @@ jobs:
           test "$(git hash-object verification/check_durable_recovery_sqlite_mutants.py)" = 7f9f372389bfffcb155b0dad7a1ed719a1297f97
           timeout 180 python3 verification/check_durable_recovery_sqlite_mutants.py
           timeout 180 python3 -O verification/check_durable_recovery_sqlite_mutants.py
-          git diff --exit-code HEAD --
+          test "$(git hash-object verification/durable_recovery_handoff.py)" = 04705b05b26e19b9c9720492988830209e1b315b
+          test "$(git hash-object verification/check_durable_handoff_mutants.py)" = a4f30e170c8ac212b407f2d95a2ca7eaa5d36436
+          for mode in normal optimized; do
+            args=(-I)
+            if [[ "$mode" == optimized ]]; then args+=(-O); fi
+            timeout 90 python3 "${args[@]}" verification/durable_recovery_handoff.py | tee "$RUNNER_TEMP/handoff.log"
+            grep -Fx 'HANDOFF_PASS rounds=16 race_calls=32 delivery_calls=256 receiver_conflicts=16 integrity_checks=32 HOST_REFERENCE_ONLY' "$RUNNER_TEMP/handoff.log"
+          done
+          timeout 120 python3 -I verification/check_durable_handoff_mutants.py | tee "$RUNNER_TEMP/handoff-mutants.log"
+          grep -Fx 'HANDOFF_MUTATION_PASS 3/3' "$RUNNER_TEMP/handoff-mutants.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
