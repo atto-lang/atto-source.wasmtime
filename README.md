@@ -121,3 +121,26 @@ This roadmap is a target, not evidence of implemented features. Before coding, r
 - Separate unit tests, guest execution, bounded model checking, solver results and machine-checked proofs. Document assumptions and bounds; UNKNOWN is not PASS.
 - Preserve actor isolation, cancellation cleanup, deterministic ownership and strict AOT/zero-GC targets where applicable. Reject unsupported paths rather than silently falling back.
 - At handoff, update this roadmap with completed phase, remaining tasks, exact PRs/SHAs, reproducible evidence and the next smallest independently testable task. Do not mark a feature complete merely because a PR exists.
+
+<!-- shared-stdlib:begin -->
+## Shared core, alloc and std source
+
+Portable library code for every Atto compiler is maintained once in
+[atto-lang/atto-common-source/stdlib](https://github.com/atto-lang/atto-common-source/tree/main/stdlib).
+The target is that 50–80% of each compiler's `core`, `alloc` and `std` code comes from there
+([plan](https://github.com/atto-lang/atto-common-source/blob/main/docs/STDLIB_SHARING_PLAN_V1.md)).
+
+This repository does not pin any shared unit yet. When it starts shipping library code:
+
+* **Write portable library code in atto-common-source, not here.** That covers algorithms,
+  data structures, policies, codecs and checked arithmetic written in Atto. Keep only
+  compiler-specific code here: primitive bindings, runtime adapters and backend-only exports.
+* **Pin shared files; never copy them by hand** or from another compiler. Pins live in
+  `vendor/atto-stdlib/lock.json` and are written by the `atto-stdlib` tool.
+* Use the lowest layer a unit qualifies for: `core` (no heap, no OS), then `alloc`, then `std`.
+* Check that this compiler accepts a unit before pinning it. A pin records source identity; it
+  does not show that the unit compiles or runs here.
+
+For the lock format and commands, see
+[shared core, alloc and std source](https://github.com/atto-lang/atto-common-source/blob/main/docs/SHARED_STDLIB.md).
+<!-- shared-stdlib:end -->
