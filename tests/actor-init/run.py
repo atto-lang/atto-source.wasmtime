@@ -14,11 +14,11 @@ pending = []
 def instance(child):
     store = wt.Store(engine)
 
-    def spawn(kind):
-        if child or len(workers) >= 16:
+    def spawn(kind, *inputs):
+        if child or len(workers) >= 16 or len(inputs) > 32:
             raise ValueError("invalid spawn")
         worker = instance(True)
-        worker[1]["actor_init"](worker[0], kind)
+        worker[1]["actor_init"](worker[0], kind, *inputs)
         workers.append((*worker, kind))
         return len(workers) - 1
 
@@ -35,6 +35,7 @@ def instance(child):
 
     host = {
         "actor_spawn": spawn,
+        "actor_spawn_init": spawn,
         "actor_send": send,
         "print_i64": lambda n: print(n, end=""),
         "print_newline": lambda: print(),
