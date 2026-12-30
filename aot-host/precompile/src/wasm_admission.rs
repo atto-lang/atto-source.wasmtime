@@ -280,3 +280,37 @@ mod export_preflight_tests {
   assert!(validate_scalar_module(&raw_module(&[])).is_ok());
  }
 }
+
+#[test]
+fn rejects_native_session_imports_before_codegen() {
+    // Ordinary valid Wasm with a bounded memory and a () -> i64 main.
+    // Keep import denial independent of malformed bytes or export errors.
+    let header = [0,97,115,109,1,0,0,0,1,5,1,0x60,0,1,0x7e];
+    for module in ["", "native:archive_store", "archive_store", "env"] {
+        let mut wasm = header.to_vec();
+        if !module.is_empty() {
+            let name = "session_blocking";
+            let mut imports = vec![1, module.len() as u8];
+            imports.extend_from_slice(module.as_bytes());
+            imports.push(name.len() as u8);
+            imports.extend_from_slice(name.as_bytes());
+            imports.extend_from_slice(&[0,0]);
+            wasm.extend_from_slice(&[2, imports.len() as u8]);
+            wasm.extend(imports);
+        }
+        let main = u8::from(!module.is_empty());
+        wasm.extend_from_slice(&[
+            3,2,1,0, 5,4,1,1,1,2,
+            7,17,2,4,b'm',b'a',b'i',b'n',0,main,
+            6,b'm',b'e',b'm',b'o',b'r',b'y',2,0,
+            10,6,1,4,0,0x42,42,0x0b,
+        ]);
+        Validator::new().validate_all(&wasm).unwrap();
+        let result = validate_scalar_module(&wasm);
+        if module.is_empty() {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err().to_string(), "guest imports are forbidden");
+        }
+    }
+}
