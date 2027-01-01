@@ -1,5 +1,15 @@
 # atto-source.wasmtime
 
+## Guest execution requirements
+
+[Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.
+
+JIT may only optimize existing compiled paths or instrument authorized side effects such as logs and traces. Sealed images forbid both forms of JIT. Test the same artifact with JIT disabled first. Compare results, errors, application effects and cleanup after enabling and removing optional probes. Qualify guest and process zero-GC separately.
+
+**Dependency linkage and call dispatch are independent.** Static linkage includes a dependency in the image. Dynamic linkage binds an authenticated, ABI-compatible precompiled module before its initializers run. Either can use a fixed call target or select among admitted compiled targets at runtime. For example, a shared library can export one fixed function, and a static executable can use a vtable. Mixed linkage chooses per dependency. Sealed builds require static guest linkage but still permit closed dynamic dispatch. Neither choice authorizes runtime compilation or live rebinding. Only actors may upgrade under the separate generation protocol. See [package linkage](https://github.com/atto-lang/atto-spec/blob/main/language/package-linkage-profiles-v1.md).
+
+Keep Cranelift in the offline builder. The compiler-free runner must refuse raw Wasm requiring compilation, incompatible images and missing imports before activation. A Store or a precompiled host alone cannot prove guest AOT.
+
 Rust-based native Wasmtime runtime backend for AttoLang, targeting strict AOT execution, actor concurrency, tenant isolation, WASI and native WebAssembly hosting.
 
 **Experimental / development only.** Production execution is disabled. A caller-supplied SHA-256 is not authenticated deployment authorization. Wasmtime Stores are not an OS process sandbox. WASI, full actor parity and production deployment are targets, not implemented claims.
