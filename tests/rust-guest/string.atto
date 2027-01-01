@@ -1,0 +1,5 @@
+pub fnc same(a: String, b: String): int {
+  if a eq b { return 42; }
+  return 1;
+}
+pub fnc main(): int { return same("atto", "atto"); }

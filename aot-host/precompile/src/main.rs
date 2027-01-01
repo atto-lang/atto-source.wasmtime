@@ -24,7 +24,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  wasm_admission::validate_scalar_module(&wasm)?;
  let engine=profile::engine()?;
  let module=Module::from_binary(&engine,&wasm)?;
- profile::check_abi(&module)?;
+ profile::admit_guest(&module)?;
  // Serialize the module we already compiled, avoiding a second translation
  // and code generation pass through Engine::precompile_module.
  // FULL_GUEST_AOT_TODO (platform-conformance #321): module.serialize()

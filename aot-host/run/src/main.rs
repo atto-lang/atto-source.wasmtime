@@ -63,7 +63,8 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
  // deployment channel and match a trusted Wasmtime-produced artifact.
  // A guest-supplied pin or self-reported manifest is never sufficient.
  let module=unsafe{Module::deserialize(&engine,&bytes)?};
- profile::check_abi(&module)?;
+ // The tenant registry below still accepts only the stricter check_abi.
+ let pages=usize::try_from(profile::admit_guest(&module)?)?;
  if conserve_smoke {
   // This fixture has a finite, small *lifetime* fuel budget. Host calls each
   // request a larger allowance; a buggy set_fuel(requested) on every call
@@ -413,7 +414,7 @@ fn main()->Result<(),Box<dyn std::error::Error>>{
   return Ok(());
  }
  let limits=StoreLimitsBuilder::new()
-  .memory_size(131072).memories(1).tables(0).instances(1)
+  .memory_size(pages*65536).memories(usize::from(pages>0)).tables(0).instances(1)
   .trap_on_grow_failure(true).build();
  let mut store=Store::new(&engine,limits);
  store.limiter(|limits|limits);

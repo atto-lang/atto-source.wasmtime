@@ -52,7 +52,13 @@ test("precompiler denies hidden Wasm capabilities",()=>{
 });
 test("native runtime has guest resource limits and finite fuel",()=>{
   assert.match(runner,/StoreLimitsBuilder::new\(/);
-  assert.match(runner,/\.memory_size\(131072\)\.memories\(1\)\.tables\(0\)\.instances\(1\)/);
+  // The limit is what the admitted module declared: 2 pages for the strict
+  // profile, and 0, 1 or 16 for output of the Rust compiler.
+  assert.match(runner,/let pages=usize::try_from\(profile::admit_guest\(&module\)\?\)\?/);
+  assert.match(runner,/\.memory_size\(pages\*65536\)\.memories\(usize::from\(pages>0\)\)\.tables\(0\)\.instances\(1\)/);
+  const profile=source("aot-host/profile.rs");
+  assert.match(profile,/check_abi\(m\)\?;return Ok\(2\);/);
+  assert.match(profile,/RUST_GUEST_PAGES:\[u64;2\]=\[1,16\]/);
   assert.match(runner,/store\.limiter\(/);
   assert.match(runner,/store\.set_fuel\(fuel\)/);
   assert.match(runner,/100_000_000/);

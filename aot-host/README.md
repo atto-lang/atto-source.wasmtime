@@ -41,7 +41,8 @@ not. An independently authenticated operator approval system is not yet
 implemented.
 
 The builder checks zero imports, exactly one exported `main:()->i64`,
-and a private bounded exported 2-page memory before precompiling.
+and a private bounded exported 2-page memory before precompiling. Modules
+from the Rust compiler follow [a second rule](#output-of-the-rust-compiler).
 Only the explicitly insecure debug runner compares the caller-provided
 artifact digest *before* Wasmtime's unsafe `Module::deserialize`, checks
 the ABI again and executes with a fuel budget.
@@ -79,6 +80,26 @@ alone: otherwise a hidden internal table/start function/extra memory would
 be invisible. The precompiler serializes the single already-validated native
 module instead of compiling it again. The source verifier includes unit tests;
 the native gates require a Rust toolchain, and remain mandatory on any changed source revision.
+
+### Output of the Rust compiler
+
+`attoc` from atto-source.rs also exports a `panic_code` global, and it writes no
+memory for programs that need none. The builder and the development runner accept
+that output when `panic_code` is a mutable `i32` and the memory is one of:
+
+- none
+- 1 fixed page, for programs that use text
+- 16 fixed pages (1 MiB), for programs that create objects
+
+A declared memory must be exported and cannot grow. A module without `panic_code`
+still needs the two-page memory above. Every other refusal is the same for both:
+imports, start functions, tables, tags, other exports, and optional Wasm features.
+The runner limits the store to the memory the module declared.
+
+Tenants are not part of this. `TenantRegistry` accepts only the two-page module.
+
+[shared-parameter-order.yml](../.github/workflows/shared-parameter-order.yml) runs
+programs of all three sizes through the real compiler.
 
 ### Native file-read boundary
 
