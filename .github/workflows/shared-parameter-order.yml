@@ -72,6 +72,7 @@ jobs:
           cat trap.txt
           test "$status" = 125
           grep -q '^run: ' trap.txt
-          grep -q 'wasm trap' trap.txt
+          grep -q 'wasm backtrace' trap.txt
+          grep -q 'atto.checked_add' trap.txt
       - name: Run the twelve shared programs
         run: node conformance/bin/std-async-composition-v1.mjs --backend wasmtime --suite parameter-order-v1 -- sh "$PWD/run-guest.sh"
