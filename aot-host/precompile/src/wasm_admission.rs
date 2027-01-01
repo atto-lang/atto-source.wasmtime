@@ -380,7 +380,7 @@ mod rust_guest_tests {
  #[test]
  fn tenants_still_accept_only_the_two_page_guest() {
   let engine=profile::engine().unwrap();
-  let check=|wasm:Vec<u8>|profile::check_abi(&Module::from_binary(&engine,wasm).unwrap());
+  let check=|wasm:Vec<u8>|profile::check_abi(&Module::from_binary(&engine,&wasm).unwrap());
   assert!(check(guest(&[1,1,1,2],I32_VAR,&[MAIN,MEMORY])).is_ok());
   assert!(check(guest(&[1,1,16,16],I32_VAR,&[MAIN,PANIC,MEMORY])).is_err());
   assert!(check(guest(&[],I32_VAR,&[MAIN,PANIC])).is_err());

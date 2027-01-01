@@ -65,11 +65,13 @@ jobs:
           SH
       - name: Run a text program and a program that must trap
         run: |
-          set -uo pipefail
-          sh run-guest.sh tests/rust-guest/string.atto; status=$?
+          set -euo pipefail
+          status=0; sh run-guest.sh tests/rust-guest/string.atto || status=$?
           test "$status" = 42 || { echo "string.atto: expected 42, got $status"; exit 1; }
-          sh run-guest.sh tests/rust-guest/overflow.atto 2> trap.txt; status=$?
+          status=0; sh run-guest.sh tests/rust-guest/overflow.atto 2> trap.txt || status=$?
           cat trap.txt
-          test "$status" = 125 && grep -q '^run: ' trap.txt && grep -q 'wasm trap' trap.txt
+          test "$status" = 125
+          grep -q '^run: ' trap.txt
+          grep -q 'wasm trap' trap.txt
       - name: Run the twelve shared programs
         run: node conformance/bin/std-async-composition-v1.mjs --backend wasmtime --suite parameter-order-v1 -- sh "$PWD/run-guest.sh"
