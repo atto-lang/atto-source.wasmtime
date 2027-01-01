@@ -110,9 +110,11 @@ must continue `1 → 2 → 3`, the stale offender handle must be denied, and a
 fresh offender must restart at `1`. The two Stores share a compiled Module
 but not mutable guest memory. Wrong AOT digest rejection is also required.
 
-**This does not relax production admission:** the precompiler still insists
+**This does not relax tenant admission:** `TenantRegistry` still insists
 on a private wasm32 memory with at most two initial pages and exactly a
-two-page maximum; ordinary `TenantRegistry::new` still caps Stores at
+two-page maximum. The precompiler also accepts
+[output of the Rust compiler](../aot-host/README.md#output-of-the-rust-compiler),
+which the registry refuses; ordinary `TenantRegistry::new` still caps Stores at
 128 KiB. The test-only lower cap is compiled into the debug + explicit
 `insecure-dev-caller-pin` gate, and normal production/release AOT execution
 remains disabled.
