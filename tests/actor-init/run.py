@@ -2,15 +2,32 @@
 Uses Wasmtime's Python bindings, separate from the sealed production host.
 """
 
+from contextlib import redirect_stdout
+from io import StringIO
 import sys
 import wasmtime as wt
 
 engine = wt.Engine()
 module = wt.Module.from_file(engine, sys.argv[1])
+# Trusted test bytes only. Never deserialize an artifact read from the CLI.
+if sys.argv[2:] == ["--recover-aot"]:
+    compiled = module.serialize()
+    module.close()
+    module = wt.Module.deserialize(engine, compiled)
 workers = []
 pending = []
 linked = sys.argv[2:] == ["--supervised"]
-limit = 16 if sys.argv[2:] == ["--restart=16"] or linked else 0
+recover = sys.argv[2:] in (["--recover"], ["--recover-aot"])
+limit = 1 if recover else 16 if sys.argv[2:] == ["--restart=16"] or linked else 0
+owner = None
+first_child = 0
+
+
+def checkpoint(exports, kind):
+    cell = exports.get(f"atto_checkpoint_v1_{kind}")
+    if not isinstance(cell, wt.Global):
+        raise ValueError("missing actor checkpoint")
+    return cell
 
 
 def start(kind, inputs):
@@ -32,13 +49,13 @@ def instance(child):
     store = wt.Store(engine)
 
     def spawn(kind, *inputs):
-        if child or len(workers) >= 16 or len(inputs) > 32:
+        if (child and (store is not owner or not inputs)) or len(workers) >= 16 or len(inputs) > 256:
             raise ValueError("invalid spawn")
         workers.append(start(kind, inputs))
         return len(workers) - 1
 
     def send(ref, n):
-        if child or not 0 <= ref < len(workers) or len(pending) >= 128:
+        if (child and (store is not owner or ref < first_child)) or not 0 <= ref < len(workers) or len(pending) >= 128:
             raise ValueError("invalid mail")
         pending.append((ref, n))
 
@@ -72,6 +89,7 @@ def instance(child):
 
 
 def run():
+    global owner, first_child
     root, entry = instance(False)
     try:
         entry["main"](root)
@@ -83,14 +101,22 @@ def run():
             if not workers:
                 raise ValueError("unexpected turn order")
             turns = pending
-        seq = [0] * len(workers)
-        restarts = [0] * len(workers)
+        seq = [0] * 16
+        restarts = [0] * 16
         for ref, n in turns:
             store, exports, kind, inputs = workers[ref]
             if not -(2**63) <= n < 2**63:
                 raise ValueError("invalid i64")
+            owner = store
+            first_child = len(workers)
+            queued = len(pending)
+            committed = checkpoint(exports, kind).value(store) if inputs and limit and not linked else None
             try:
-                exports["actor_receive"](store, kind, n, seq[ref])
+                # A trapped receive cannot publish output, including output
+                # produced by a tentative child during this turn.
+                with redirect_stdout(StringIO()) as staged:
+                    exports["actor_receive"](store, kind, n, seq[ref])
+                sys.stdout.write(staged.getvalue())
                 seq[ref] += 1
             except wt.Trap:
                 if (
@@ -107,17 +133,25 @@ def run():
                     if linked:
                         raise ValueError("E_RESTART_LIMIT")
                     raise
-                store.close()
+                # A trapped turn cannot publish child refs or mail. Restore
+                # one scalar only, after initialization in a private store.
+                del pending[queued:]
+                while len(workers) > first_child:
+                    workers.pop()[0].close()
+                owner = None
                 workers[ref] = start(kind, inputs)
+                store.close()
+                if committed is not None:
+                    replacement, fresh, *_ = workers[ref]
+                    checkpoint(fresh, kind).set_value(replacement, committed)
                 restarts[ref] += 1
                 if restarts[ref] == limit:
                     workers[ref] = (*workers[ref][:3], ())
                 seq[ref] = 0
-        if not limit and [ref for ref, _ in pending] != list(range(len(workers))):
-            raise ValueError("unexpected turn order")
         if limit and not linked and sum(restarts) != limit:
             raise ValueError("unexpected replay count")
     finally:
+        owner = None
         for store, *_ in workers:
             store.close()
         workers.clear()

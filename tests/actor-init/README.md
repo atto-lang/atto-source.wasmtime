@@ -10,10 +10,15 @@ Run from the checkout root.
 python3 tests/actor-init/test_startup.py
 ```
 
-## Initial experimental runner
+## Recovery test
 
-The Python development driver uses Wasmtime 51 and a separate store per worker. This does not exercise the production sealed AOT host.
+Run the pinned RS comparison from atto-platform-conformance. The driver uses
+Wasmtime 51 and one Store per child. With `--recover` it replays the original
+inputs into a fresh store, restores one committed i64 and drops output, mail and
+children from a trapped receive. The older `--supervised` driver remains a
+separate compatibility check.
 
-Use only trusted, locally generated modules from the RS actor init profile. Run the parity suite with `--targets rs` to exercise both hosts on the same artifact. Pass `--supervised` only for the linked counter with one signed decimal mail per line.
-
-See [the proposed contract](https://github.com/atto-lang/atto-spec/pull/1181) and [shared cases](https://github.com/atto-lang/atto-spec/pull/1182). The matching branch in atto-lang/atto-compilers-parity-testing is `feature/actor-init-int-v1`. Run `python3 actor-init/verify.py --targets rs` from that checkout with sibling repositories. The runner checks shared files for drift.
+With `--recover-aot` the process serializes its own local module and loads the
+result back into the same engine. This test never accepts native code from a
+file or external service. The Rust sealed loader has its own admission contract
+and remains unchanged.
